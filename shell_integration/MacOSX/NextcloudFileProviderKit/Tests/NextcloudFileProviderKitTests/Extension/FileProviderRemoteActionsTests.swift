@@ -16,8 +16,7 @@ struct FileProviderRemoteActionsTests {
         let domain = NSFileProviderDomain(identifier: .init(UUID().uuidString), displayName: "Remote actions test")
         let provider = FileProviderExtension(domain: domain, ncKit: NextcloudKit())
         defer { provider.invalidate() }
-        provider.ncAccount = account
-        provider.dbManager = manager
+        try #require(provider.publishDatabaseManager(manager, generation: provider.setupGeneration))
         let service = FPUIExtensionServiceSource(fpExtension: provider)
 
         var original = DatabaseTestSuites.makeFile(ocId: "original", fileName: "report.txt", account: account)
