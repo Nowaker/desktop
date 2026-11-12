@@ -114,10 +114,7 @@ final class ItemCreateTests: NextcloudFileProviderKitTestCase {
             }
             Self.dbManager.addItemMetadata(existingMetadata)
         }
-        let cachedItem = Self.dbManager.itemMetadata(
-            account: Self.account.ncKitAccount,
-            locatedAtRemoteUrl: existingItem.remotePath
-        )
+        let cachedItem = Self.dbManager.itemMetadata(locatedAtRemoteUrl: existingItem.remotePath)
         XCTAssertEqual(cachedItem?.ocId, cachedItemIdentifier)
 
         let remoteInterface = MockRemoteInterface(account: Self.account, rootItem: rootItem)
@@ -166,10 +163,7 @@ final class ItemCreateTests: NextcloudFileProviderKitTestCase {
         } else {
             XCTAssertNil(storedItem)
         }
-        let cachedItemAfterCollision = Self.dbManager.itemMetadata(
-            account: Self.account.ncKitAccount,
-            locatedAtRemoteUrl: existingItem.remotePath
-        )
+        let cachedItemAfterCollision = Self.dbManager.itemMetadata(locatedAtRemoteUrl: existingItem.remotePath)
         XCTAssertEqual(cachedItemAfterCollision?.ocId, cachedItemIdentifier)
         XCTAssertEqual(existingItem.data, existingContents)
         XCTAssertEqual(rootItem.children.count, 1)

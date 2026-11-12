@@ -90,7 +90,7 @@ extension FilesDatabaseManager {
             let serverUrl = directory.remotePath()
             let holdsUnreconciledVisit = try ItemMetadataRecord
                 .filter(
-                    ItemMetadataRecord.hasServerUrl(equalTo: serverUrl, includingDescendants: true)
+                    self.matchesParentDirectoryURL(serverUrl, includingDescendants: true)
                         && ItemMetadataRecord.Columns.directory == true
                         && ItemMetadataRecord.Columns.visitedDirectory == true
                         && ItemMetadataRecord.Columns.deleted == false
@@ -106,7 +106,7 @@ extension FilesDatabaseManager {
             // Earlier pages may have left these children at their pre-upload version.
             let uploadsReconciled = try ItemMetadataRecord
                 .filter(
-                    ItemMetadataRecord.hasServerUrl(equalTo: serverUrl, includingDescendants: false)
+                    self.matchesParentDirectoryURL(serverUrl, includingDescendants: false)
                         && ItemMetadataRecord.Columns.account == directory.account
                         && (ItemMetadataRecord.hasPendingUpload
                             || (ItemMetadataRecord.Columns.deleted == false
@@ -156,7 +156,7 @@ extension FilesDatabaseManager {
         read("Could not look for materialized items below a directory.", [.url: remotePath]) { db in
             try ItemMetadataRecord
                 .filter(
-                    ItemMetadataRecord.hasServerUrl(equalTo: remotePath, includingDescendants: true)
+                    self.matchesParentDirectoryURL(remotePath, includingDescendants: true)
                         && ItemMetadataRecord.isMaterialised
                         && ItemMetadataRecord.Columns.deleted == false
                 )
@@ -172,7 +172,7 @@ extension FilesDatabaseManager {
                 .filter(
                     ItemMetadataRecord.Columns.urlBase == account.serverUrl
                         && ItemMetadataRecord.Columns.userId == account.id
-                        && !ItemMetadataRecord.hasServerUrl(equalTo: account.trashUrl, includingDescendants: true)
+                        && !self.matchesParentDirectoryURL(account.trashUrl, includingDescendants: true)
                         && ItemMetadataRecord.isMaterialised
                         && ItemMetadataRecord.Columns.deleted == false
                 )
@@ -186,7 +186,7 @@ extension FilesDatabaseManager {
         read("Could not look for external storages below a directory.", [.url: remotePath]) { db in
             try ItemMetadataRecord
                 .filter(
-                    ItemMetadataRecord.hasServerUrl(equalTo: remotePath, includingDescendants: true)
+                    self.matchesParentDirectoryURL(remotePath, includingDescendants: true)
                         && Self.externalMountTypes.contains(ItemMetadataRecord.Columns.mountType)
                         && ItemMetadataRecord.Columns.deleted == false
                 )

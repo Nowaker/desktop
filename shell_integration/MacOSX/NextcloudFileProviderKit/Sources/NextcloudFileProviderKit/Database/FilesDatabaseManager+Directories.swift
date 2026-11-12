@@ -47,8 +47,8 @@ public extension FilesDatabaseManager {
                 ItemMetadataRecord
                     .select(ItemMetadataRecord.Columns.ocId, ItemMetadataRecord.Columns.serverUrl, ItemMetadataRecord.Columns.fileName)
                     .filter(
-                        ItemMetadataRecord.hasServerUrl(equalTo: serverUrl, includingDescendants: false)
-                            || ItemMetadataRecord.hasLocation(serverUrl: String(serverUrl[..<slash]), fileName: String(serverUrl[serverUrl.index(after: slash)...]))
+                        self.matchesParentDirectoryURL(serverUrl, includingDescendants: false)
+                            || self.matchesParentURLAndFileName(parentURL: String(serverUrl[..<slash]), fileName: String(serverUrl[serverUrl.index(after: slash)...]))
                     )
             )
             while let row = try rows.next() {
@@ -319,7 +319,7 @@ public extension FilesDatabaseManager {
             }
             let missing = try ItemMetadataRecord
                 .filter(ItemMetadataRecord.Columns.ocId != NSFileProviderItemIdentifier.rootContainer.rawValue)
-                .filter(ItemMetadataRecord.hasServerUrl(equalTo: directoryServerUrl, includingDescendants: false))
+                .filter(self.matchesParentDirectoryURL(directoryServerUrl, includingDescendants: false))
                 .filter(ItemMetadataRecord.Columns.account == account)
                 .filter(ItemMetadataRecord.Columns.uploaded == true)
                 .filter(ItemMetadataRecord.Columns.isLockFileOfLocalOrigin == false)
@@ -429,7 +429,7 @@ extension FilesDatabaseManager {
     /// Whether a live item with another identifier occupies the logical address, only a directory counting when `directoriesOnly`.
     func liveItemOccupies(serverUrl: String, fileName: String, otherThan ocId: String, directoriesOnly: Bool, in db: Database) throws -> Bool {
         var occupants = ItemMetadataRecord.filter(
-            ItemMetadataRecord.hasLocation(serverUrl: serverUrl, fileName: fileName)
+            self.matchesParentURLAndFileName(parentURL: serverUrl, fileName: fileName)
                 && ItemMetadataRecord.Columns.deleted == false
                 && ItemMetadataRecord.Columns.ocId != ocId
         )

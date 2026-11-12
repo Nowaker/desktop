@@ -133,7 +133,7 @@ class FPUIExtensionServiceSource: NSObject, NSFileProviderServiceSource, NSXPCLi
         app.presentUnifiedSharing(
             forItem: current.fileId,
             localPath: localPath as String,
-            remoteItemPath: current.path,
+            remoteItemPath: current.davParentPathWithoutOrigin,
             forDomainIdentifier: domainIdentifier
         )
         logger.info("Asked the main app to present unified sharing.", [.item: identifier, .domain: fpExtension.domain.identifier])

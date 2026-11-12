@@ -15,10 +15,7 @@ extension NSFileProviderError {
             return self
         }
         let account = dbManager.account
-        if let collidingItemMetadata = dbManager.itemMetadata(
-            account: account.ncKitAccount,
-            locatedAtRemoteUrl: problemRemotePath
-        ), let collidingItem = await Item.storedItem(
+        if let collidingItemMetadata = dbManager.itemMetadata(locatedAtRemoteUrl: problemRemotePath), let collidingItem = await Item.storedItem(
             identifier: .init(collidingItemMetadata.ocId),
             account: account,
             remoteInterface: remoteInterface,

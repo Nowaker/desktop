@@ -37,26 +37,28 @@ final class KeepDownloadedRecursiveTests: NextcloudFileProviderKitTestCase {
     /// the database and return the top-level folder's metadata.
     ///
     private func seedTree() throws -> SendableItemMetadata {
+        let account = Self.account.ncKitAccount
+        let filesUrl = Self.account.davFilesUrl
         var folder = SendableItemMetadata.rawRow(ocId: "folder-1")
-        folder.account = "TestAccount"
-        folder.serverUrl = "https://cloud.example.com/files"
+        folder.account = account
+        folder.serverUrl = filesUrl
         folder.fileName = "documents"
         folder.directory = true
 
         var directChildFile = SendableItemMetadata.rawRow(ocId: "direct-child-file")
-        directChildFile.account = "TestAccount"
-        directChildFile.serverUrl = "https://cloud.example.com/files/documents"
+        directChildFile.account = account
+        directChildFile.serverUrl = filesUrl + "/documents"
         directChildFile.fileName = "report.pdf"
 
         var subfolder = SendableItemMetadata.rawRow(ocId: "subfolder-1")
-        subfolder.account = "TestAccount"
-        subfolder.serverUrl = "https://cloud.example.com/files/documents"
+        subfolder.account = account
+        subfolder.serverUrl = filesUrl + "/documents"
         subfolder.fileName = "nested"
         subfolder.directory = true
 
         var deepFile = SendableItemMetadata.rawRow(ocId: "deep-file")
-        deepFile.account = "TestAccount"
-        deepFile.serverUrl = "https://cloud.example.com/files/documents/nested"
+        deepFile.account = account
+        deepFile.serverUrl = filesUrl + "/documents/nested"
         deepFile.fileName = "note.txt"
 
         try Self.dbManager.insertForTesting(folder)
@@ -206,8 +208,8 @@ final class KeepDownloadedRecursiveTests: NextcloudFileProviderKitTestCase {
         _ = try seedTree()
 
         var levelOneSibling = SendableItemMetadata.rawRow(ocId: "level-1-sibling")
-        levelOneSibling.account = "TestAccount"
-        levelOneSibling.serverUrl = "https://cloud.example.com/files/documents/nested"
+        levelOneSibling.account = Self.account.ncKitAccount
+        levelOneSibling.serverUrl = Self.account.davFilesUrl + "/documents/nested"
         levelOneSibling.fileName = "level-1-sibling.txt"
 
         try Self.dbManager.insertForTesting(levelOneSibling)
@@ -284,8 +286,8 @@ final class KeepDownloadedRecursiveTests: NextcloudFileProviderKitTestCase {
         // An off-path sibling at the deepest level that was added to the DB
         // *after* the original recursive pin and so missed it.
         var lateCousin = SendableItemMetadata.rawRow(ocId: "late-cousin")
-        lateCousin.account = "TestAccount"
-        lateCousin.serverUrl = "https://cloud.example.com/files/documents/nested"
+        lateCousin.account = Self.account.ncKitAccount
+        lateCousin.serverUrl = Self.account.davFilesUrl + "/documents/nested"
         lateCousin.fileName = "late-cousin.txt"
         // No keepDownloaded set — defaults to false.
 
@@ -420,8 +422,8 @@ final class KeepDownloadedRecursiveTests: NextcloudFileProviderKitTestCase {
         let folderMetadata = try seedTree()
 
         var sibling = SendableItemMetadata.rawRow(ocId: "sibling-file")
-        sibling.account = "TestAccount"
-        sibling.serverUrl = "https://cloud.example.com/files"
+        sibling.account = Self.account.ncKitAccount
+        sibling.serverUrl = Self.account.davFilesUrl
         sibling.fileName = "documents-archive.zip"
         // Same parent ("/files") as the target folder, but NOT inside the
         // target folder. A naive prefix match against "/files/documents"
@@ -455,6 +457,7 @@ final class KeepDownloadedRecursiveTests: NextcloudFileProviderKitTestCase {
     ///
     func testPaginatedReadDoesNotClobberRecursivelyPinnedDescendants() throws {
         // Pin the seeded tree the way `Item.set(keepDownloaded:domain:)` does.
+        let filesUrl = Self.account.davFilesUrl
         let folderMetadata = try seedTree()
         _ = try Self.dbManager.set(keepDownloaded: true, for: folderMetadata)
         for child in Self.dbManager.childItems(directoryMetadata: folderMetadata) {
@@ -467,7 +470,7 @@ final class KeepDownloadedRecursiveTests: NextcloudFileProviderKitTestCase {
         let parent = MockRemoteItem(
             identifier: "files-parent",
             name: "files",
-            remotePath: "https://cloud.example.com/files",
+            remotePath: filesUrl,
             directory: true,
             account: Self.account.ncKitAccount,
             username: Self.account.username,
@@ -477,7 +480,7 @@ final class KeepDownloadedRecursiveTests: NextcloudFileProviderKitTestCase {
         let folderMock = MockRemoteItem(
             identifier: "folder-1",
             name: "documents",
-            remotePath: "https://cloud.example.com/files/documents",
+            remotePath: filesUrl + "/documents",
             directory: true,
             account: Self.account.ncKitAccount,
             username: Self.account.username,
@@ -488,7 +491,7 @@ final class KeepDownloadedRecursiveTests: NextcloudFileProviderKitTestCase {
         let directChildMock = MockRemoteItem(
             identifier: "direct-child-file",
             name: "report.pdf",
-            remotePath: "https://cloud.example.com/files/documents/report.pdf",
+            remotePath: filesUrl + "/documents/report.pdf",
             account: Self.account.ncKitAccount,
             username: Self.account.username,
             userId: Self.account.id,
@@ -498,7 +501,7 @@ final class KeepDownloadedRecursiveTests: NextcloudFileProviderKitTestCase {
         let subfolderMock = MockRemoteItem(
             identifier: "subfolder-1",
             name: "nested",
-            remotePath: "https://cloud.example.com/files/documents/nested",
+            remotePath: filesUrl + "/documents/nested",
             directory: true,
             account: Self.account.ncKitAccount,
             username: Self.account.username,
