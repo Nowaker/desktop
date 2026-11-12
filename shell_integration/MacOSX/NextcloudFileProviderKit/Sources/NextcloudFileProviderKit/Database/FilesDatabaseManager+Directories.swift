@@ -314,7 +314,7 @@ public extension FilesDatabaseManager {
                 try checkLiveListingDirectory(ocId: expectedDirectoryOcId, path: directoryServerUrl, in: db)
             }
             let missing = try ItemMetadataRecord
-                .filter(ItemMetadataRecord.Columns.ocId != NSFileProviderItemIdentifier.rootContainer.rawValue)
+                .filter(!ItemMetadataRecord.isFilesRoot)
                 .filter(self.matchesParentDirectoryURL(directoryServerUrl, includingDescendants: false))
                 .filter(ItemMetadataRecord.Columns.account == account)
                 .filter(ItemMetadataRecord.Columns.uploaded == true)
@@ -411,10 +411,10 @@ extension FilesDatabaseManager {
     }
 
     func directoryMetadata(ocId: String, in db: Database) throws -> ItemMetadataRecord? {
-        try ItemMetadataRecord
-            .filter(key: ocId)
-            .filter(ItemMetadataRecord.Columns.directory == true)
-            .fetchRecord(db, logger: logger)
+        guard let metadata = try itemMetadata(ocId: ocId, in: db),
+              metadata.directory
+        else { return nil }
+        return metadata
     }
 
     /// Whether a live directory other than the deleted directory took its location, so what is below that location belongs to that directory. A file cannot hold anything, so one at the location leaves what is below to the deleted directory.
@@ -450,7 +450,7 @@ extension FilesDatabaseManager {
     /// - Returns: The descendants of `incoming` that moved with it.
     ///
     func placeDirectory(_ incoming: any ItemMetadata, in db: Database) throws -> [SendableItemMetadata] {
-        guard incoming.directory, incoming.ocId != NSFileProviderItemIdentifier.rootContainer.rawValue else {
+        guard incoming.directory, !incoming.isFilesRoot else {
             return []
         }
 

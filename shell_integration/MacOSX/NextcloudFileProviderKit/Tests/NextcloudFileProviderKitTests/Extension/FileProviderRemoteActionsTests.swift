@@ -22,13 +22,12 @@ struct FileProviderRemoteActionsTests {
 
         var original = DatabaseTestSuites.makeFile(ocId: "original", fileName: "report.txt", account: account)
         original.fileId = "123"
-        original.path = "/report.txt"
         original.permissions = "RW"
         original.uploaded = true
         manager.addItemMetadata(original)
         let identifier = NSFileProviderItemIdentifier(original.ocId)
         let serverPath = await service.itemServerPath(identifier: identifier) as String?
-        #expect(serverPath == original.path)
+        #expect(serverPath == "/report.txt")
 
         var copy = original
         copy.fileName = "report (conflicted copy).txt"

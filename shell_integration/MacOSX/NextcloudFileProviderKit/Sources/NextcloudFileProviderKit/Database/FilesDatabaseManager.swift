@@ -1269,7 +1269,9 @@ public final class FilesDatabaseManager: Sendable {
                 ? listedChildren
                 : listedChildren.filter { !plan.withheldIncomingOcIds.contains($0.ocId) }[...]
             let placesReadTarget = try readTargetMetadata.map { target in
-                try target.directory && (!preserveDeletedTarget || itemMetadata(ocId: target.ocId, in: db)?.deleted != true)
+                try target.directory
+                    && !target.isFilesRoot
+                    && (!preserveDeletedTarget || itemMetadata(ocId: target.ocId, in: db)?.deleted != true)
             } ?? false
 
             // Keep a displaced folder's children separate before comparing the listed folder's children.
@@ -1350,8 +1352,7 @@ public final class FilesDatabaseManager: Sendable {
 
             // Its placement moves the stored row of the folder read, so whether that row moves is taken first to report the move.
             let readTargetMoved = try placesReadTarget && readTargetMetadata.map { target in
-                try target.ocId != NSFileProviderItemIdentifier.rootContainer.rawValue
-                    && directoryMetadata(ocId: target.ocId, in: db).map { !hasSameListingLocation($0, target) } == true
+                try directoryMetadata(ocId: target.ocId, in: db).map { !hasSameListingLocation($0, target) } == true
             } == true
 
             // The folder read is placed first, so its own descendants are below it before its listed subfolders are placed.

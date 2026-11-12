@@ -181,7 +181,7 @@ final class FilesDatabaseManagerBenchmarkTests: NextcloudFileProviderKitTestCase
             XCTAssertEqual(matchingRoots, Self.flatFolderChildCount)
         }
 
-        report("FilesRootLookup", items: Self.flatFolderChildCount, durations: durations)
+        BenchmarkReport.print("FilesRootLookup", items: Self.flatFolderChildCount, durations: durations)
     }
 
     ///

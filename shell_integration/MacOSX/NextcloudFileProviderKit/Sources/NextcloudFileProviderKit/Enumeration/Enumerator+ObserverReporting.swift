@@ -49,11 +49,18 @@ extension Enumerator {
             )
             do {
                 let items = try await itemMetadatas.toFileProviderItems(
-                    account: account, remoteInterface: remoteInterface, dbManager: dbManager, log: self.logger.log
+                    account: account,
+                    remoteInterface: remoteInterface,
+                    dbManager: dbManager,
+                    log: self.logger.log
                 )
                 signposter.endInterval("ToFileProviderItems", toItemsState)
 
                 await MainActor.run {
+                    guard dbManager.isForCurrentDAVAccount() else {
+                        observer.finishEnumeratingWithError(NSFileProviderError(.cannotSynchronize))
+                        return
+                    }
                     let hasDifferentParent = expectedParentIdentifier.map { parent in
                         items.contains { $0.parentItemIdentifier != parent }
                     } ?? false
@@ -79,6 +86,10 @@ extension Enumerator {
                 }
             } catch let error as NSError {
                 signposter.endInterval("ToFileProviderItems", toItemsState)
+                guard dbManager.isForCurrentDAVAccount() else {
+                    observer.finishEnumeratingWithError(NSFileProviderError(.cannotSynchronize))
+                    return
+                }
                 let missingExpectedParent = expectedParentIdentifier != nil
                     && error.domain == FilesDatabaseManager.errorDomain
                     && error.code == FilesDatabaseManager.ErrorCode.parentMetadataNotFound.rawValue
@@ -124,6 +135,10 @@ extension Enumerator {
     /// When the state cannot be read, the enumeration is finished with `cannotSynchronize` and `nil` is returned. Nothing is reset or acknowledged, so the framework asks again from the same anchor and the stored changes are neither re-derived nor discarded.
     ///
     func readDeliveryState<T>(reportingTo observer: NSFileProviderChangeObserver, _ lookup: () throws -> T) -> T? {
+        guard dbManager.isForCurrentDAVAccount() else {
+            observer.finishEnumeratingWithError(NSFileProviderError(.syncAnchorExpired))
+            return nil
+        }
         do {
             return try lookup()
         } catch {
@@ -242,6 +257,11 @@ extension Enumerator {
                 let convertedItems = try await updated.toFileProviderItems(account: account, remoteInterface: remoteInterface, dbManager: dbManager, log: self.logger.log)
 
                 Task { @MainActor in
+                    guard dbManager.isForCurrentDAVAccount() else {
+                        observer.finishEnumeratingWithError(NSFileProviderError(.syncAnchorExpired))
+                        return
+                    }
+
                     // Checked on the main actor right before the hand-over, so a page marked during the conversion is seen.
                     let updatedItems = dbManager.notYetReported(convertedItems, metadata: \.metadata)
                     if updatedItems.count < convertedItems.count {
@@ -279,6 +299,10 @@ extension Enumerator {
                     }
                 }
             } catch let error as NSError { // This error can only mean a missing parent item identifier
+                guard dbManager.isForCurrentDAVAccount() else {
+                    observer.finishEnumeratingWithError(NSFileProviderError(.syncAnchorExpired))
+                    return
+                }
                 guard handleInvalidParent else {
                     logger.error("Not handling invalid parent in change enumeration!")
                     observer.finishEnumeratingWithError(error)

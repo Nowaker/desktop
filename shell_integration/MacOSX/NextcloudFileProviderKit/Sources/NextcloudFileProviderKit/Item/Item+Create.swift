@@ -369,28 +369,21 @@ public extension Item {
             parentItemRemotePath = account.davFilesUrl
             parentItemRelativePath = "/"
         } else {
-            guard let parentMetadata = dbManager.directoryMetadata(
-                ocId: parentItemIdentifier.rawValue
-            ) else {
-                logger.error(
-                    """
-                    Not creating item: \(itemTemplate.itemIdentifier.rawValue),
-                        could not find metadata for parentItemIdentifier:
-                        \(parentItemIdentifier.rawValue)
-                    """
+            do {
+                let destination = try Self.destinationFolderMetadata(
+                    for: parentItemIdentifier,
+                    account: account,
+                    dbManager: dbManager
                 )
-                return (nil, NSFileProviderError(.cannotSynchronize))
+                parentItemMetadata = destination.metadata
+                parentIsParked = destination.metadata.isAtHoldingPath
+                parentKeepDownloaded = destination.metadata.keepDownloaded
+                parentItemRemotePath = destination.metadata.remotePath()
+                parentItemRelativePath = "/" + destination.pathFromFilesRoot
+            } catch {
+                logger.error("Could not look up the parent folder before creating the item.", [.item: parentItemIdentifier, .error: error])
+                return (nil, error)
             }
-
-            parentItemMetadata = parentMetadata
-            parentIsParked = parentMetadata.isAtHoldingPath
-            parentKeepDownloaded = parentMetadata.keepDownloaded
-            parentItemRemotePath = parentMetadata.remotePath()
-            guard let relativePath = account.filesRootRelativePath(for: parentItemRemotePath, sourceMetadata: parentMetadata) else {
-                logger.error("Not creating an item outside the current account files root.", [.item: tempId, .url: parentItemRemotePath])
-                return (nil, NSFileProviderError(.cannotSynchronize))
-            }
-            parentItemRelativePath = "/" + relativePath
         }
 
         let itemTemplateIsFolder = itemTemplate.contentType?.conforms(to: .directory) ?? false

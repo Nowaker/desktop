@@ -14,13 +14,12 @@ extension Enumerator {
     /// Read the container from the server, diff it against the local database and report the
     /// resulting creations, updates and deletions to the change observer.
     ///
-    /// A 404 is treated as a deletion of the container itself (reported, not an error) when its
-    /// parent can be read and no longer lists it; otherwise the enumeration finishes with no
-    /// changes. A "no changed etags" reply finishes cleanly with no changes. A `nil` change set
-    /// means the database write that derives the changes failed and is reported as an error.
+    /// A 404 reports a folder deletion after a parent listing confirms the folder is gone
+    /// and the database records the deletion. A `nil` change set means the database write failed.
     ///
     func enumerateContainerChanges(
-        for observer: NSFileProviderChangeObserver, anchor: NSFileProviderSyncAnchor
+        for observer: NSFileProviderChangeObserver,
+        anchor: NSFileProviderSyncAnchor
     ) {
         logger.info("Enumerating changes in item.", [.url: serverUrl])
 
@@ -64,14 +63,17 @@ extension Enumerator {
             let readResult = await Self.readServerUrl(
                 readPath,
                 account: account,
-                sourceMetadata: enumeratedItemMetadata,
+                sourceMetadata: currentItem ?? enumeratedItemMetadata,
                 remoteInterface: remoteInterface,
                 dbManager: dbManager,
                 log: logger.log
             )
-            let readError = readResult.error
+            guard dbManager.isForCurrentDAVAccount() else {
+                observer.finishEnumeratingWithError(NSFileProviderError(.syncAnchorExpired))
+                return
+            }
 
-            guard readError == nil else {
+            if let readError = readResult.error {
                 if readError == .staleRemoteRead {
                     if let directory = currentItem ?? enumeratedItemMetadata,
                        directory.directory,
@@ -85,17 +87,27 @@ extension Enumerator {
                 }
                 logger.error("Finished enumerating changes.", [.url: readPath, .error: readError])
 
-                let error = readError?.fileProviderError(handlingNoSuchItemErrorUsingItemIdentifier: enumeratedItemIdentifier) ?? NSFileProviderError(.cannotSynchronize)
+                let error = readError.fileProviderError(handlingNoSuchItemErrorUsingItemIdentifier: enumeratedItemIdentifier) ?? NSFileProviderError(.cannotSynchronize)
 
-                if readError!.isNotFoundError {
+                if readError.isNotFoundError {
                     guard let itemMetadata = currentItem ?? enumeratedItemMetadata else {
-                        logger.error("Invalid enumeratedItemMetadata. Could not delete metadata nor report deletion.")
+                        logger.error("Missing folder metadata. Could not report deletion.")
                         observer.finishEnumeratingWithError(error)
                         return
                     }
 
-                    // A 404 alone cannot tell a deletion from a rename in place or a move of an ancestor, so the parent must be readable and no longer list the item, which a move to another parent also satisfies.
-                    let (parentListing, parentError) = await Self.listedIdentifiers(at: itemMetadata.serverUrl, depth: .targetAndDirectChildren, account: account, remoteInterface: remoteInterface)
+                    // Confirm the parent no longer lists the item before applying a deletion inferred from a 404.
+                    let (parentListing, parentError) = await Self.listedIdentifiers(
+                        at: itemMetadata.serverUrl,
+                        depth: .targetAndDirectChildren,
+                        account: account,
+                        remoteInterface: remoteInterface
+                    )
+
+                    guard dbManager.isForCurrentDAVAccount() else {
+                        observer.finishEnumeratingWithError(NSFileProviderError(.syncAnchorExpired))
+                        return
+                    }
 
                     guard parentError == .success, !parentListing.contains(itemMetadata.ocId) else {
                         logger.info("Not deleting an item whose parent could not confirm the deletion.", [.item: itemMetadata.ocId, .url: readPath, .error: parentError])
@@ -111,8 +123,10 @@ extension Enumerator {
                             observer.finishEnumeratingChanges(upTo: anchor, moreComing: false)
                             return
                         }
-                    } else {
-                        dbManager.deleteItemMetadata(ocId: itemMetadata.ocId)
+                    } else if !dbManager.deleteItemMetadata(ocId: itemMetadata.ocId) {
+                        logger.error("Could not record the deletion. Asking File Provider to retry.", [.item: itemMetadata.ocId])
+                        observer.finishEnumeratingWithError(NSFileProviderError(.cannotSynchronize))
+                        return
                     }
 
                     // A single deletion — small enough to report directly without buffering.
@@ -128,7 +142,7 @@ extension Enumerator {
                         dbManager: dbManager
                     )
                     return
-                } else if readError!.isNoChangesError { // All is well, just no changed etags
+                } else if readError.isNoChangesError { // All is well, just no changed etags
                     logger.info("Error was to say no changed files - not bad error. Finishing change enumeration.")
                     observer.finishEnumeratingChanges(upTo: anchor, moreComing: false)
                     return
