@@ -17,6 +17,20 @@ let AccountDictFileNameKey = "fileNameKey"
 /// Ephemeral data model which provides account information associated with a file provider domain.
 ///
 public struct Account: CustomStringConvertible, Equatable, Sendable {
+    private enum DAVRoot: String, CaseIterable {
+        case files = "files:"
+        case trash = "trash:"
+
+        func rootURL(accountBaseURL: String, backendUserID: String) -> String {
+            switch self {
+                case .files:
+                    accountBaseURL + Account.webDavFilesUrlSuffix + backendUserID
+                case .trash:
+                    accountBaseURL + Account.webDavTrashUrlSuffix + backendUserID + "/trash"
+            }
+        }
+    }
+
     public static let webDavFilesUrlSuffix = "/remote.php/dav/files/"
     public static let webDavTrashUrlSuffix = "/remote.php/dav/trashbin/"
 
@@ -44,9 +58,10 @@ public struct Account: CustomStringConvertible, Equatable, Sendable {
         self.password = password
         ncKitAccount = Self.ncKitAccountString(from: user, serverUrl: serverUrl)
         self.serverUrl = serverUrl
-        davFilesUrl = serverUrl + Self.webDavFilesUrlSuffix + id
-        trashUrl = serverUrl + Self.webDavTrashUrlSuffix + id + "/trash"
-        trashRestoreUrl = serverUrl + Self.webDavTrashUrlSuffix + id + "/restore"
+        let davAccountBaseURL = Self.percentDecodedAccountBaseURL(serverUrl)
+        davFilesUrl = DAVRoot.files.rootURL(accountBaseURL: davAccountBaseURL, backendUserID: id)
+        trashUrl = DAVRoot.trash.rootURL(accountBaseURL: davAccountBaseURL, backendUserID: id)
+        trashRestoreUrl = davAccountBaseURL + Self.webDavTrashUrlSuffix + id + "/restore"
 
         let sanitisedUrl = (URL(string: serverUrl)?.safeFilenameFromURLString() ?? "unknown")
         fileName = sanitise(string: id) + "_" + sanitisedUrl
@@ -56,40 +71,128 @@ public struct Account: CustomStringConvertible, Equatable, Sendable {
     ///
     /// Paths outside the files root, such as trash paths, do not have a sync-relative path.
     public func filesRootRelativePath(for remotePath: String) -> String? {
-        filesRootRelativePath(for: remotePath, sourceMetadata: nil)
+        let prefix = DAVRoot.files.rawValue + "/"
+        guard let davPath = Self.davRelativePath(forURL: remotePath, accountBaseURL: serverUrl, backendUserID: id),
+              davPath.hasPrefix(prefix)
+        else { return nil }
+        return String(davPath.dropFirst(prefix.count))
     }
 
     func filesRootRelativePath(for remotePath: String, sourceMetadata: SendableItemMetadata?) -> String? {
-        guard let root = matchingDAVReadRoot(for: remotePath, roots: [davFilesUrl], sourceMetadata: sourceMetadata) else {
-            return nil
-        }
-        let prefix = (root + "/").utf8
-        guard remotePath.utf8.starts(with: prefix) else { return nil }
-        return String(decoding: remotePath.utf8.dropFirst(prefix.count), as: UTF8.self)
+        guard ownsDAVReadURL(remotePath, sourceMetadata: sourceMetadata) else { return nil }
+        return filesRootRelativePath(for: remotePath)
     }
 
     func ownsDAVReadURL(_ url: String, sourceMetadata: SendableItemMetadata? = nil) -> Bool {
-        matchingDAVReadRoot(for: url, roots: [davFilesUrl, trashUrl], sourceMetadata: sourceMetadata) != nil
-    }
-
-    private func matchingDAVReadRoot(for url: String, roots: [String], sourceMetadata: SendableItemMetadata?) -> String? {
-        func matches(_ root: String) -> Bool {
-            url.utf8.elementsEqual(root.utf8) || url.utf8.starts(with: (root + "/").utf8)
+        for root in [davFilesUrl, trashUrl] {
+            if let suffix = Self.pathSuffix(of: url, underRoot: root) {
+                return !suffix.split(separator: "/").contains("..")
+            }
         }
 
-        if let root = roots.first(where: matches) {
-            return root
-        }
-
-        // A normalized URL can coincide with a previous base. Use the row's account provenance to distinguish them.
+        // A parser-normalized URL can also match an older account's configured root.
         guard let sourceMetadata,
               sourceMetadata.urlBase.utf8.elementsEqual(serverUrl.utf8),
-              sourceMetadata.userId.utf8.elementsEqual(id.utf8)
+              sourceMetadata.userId.utf8.elementsEqual(id.utf8),
+              let davPath = Self.davRelativePath(forURL: url, accountBaseURL: serverUrl, backendUserID: id)
+        else {
+            return false
+        }
+        return !davPath.split(separator: "/").contains("..")
+    }
+
+    static func isStoredFilesRootLocation(_ location: String) -> Bool {
+        location == DAVRoot.files.rawValue || location == DAVRoot.files.rawValue + "/"
+    }
+
+    static func isStoredTrashLocation(_ location: String) -> Bool {
+        pathSuffix(of: location, underRoot: DAVRoot.trash.rawValue) != nil
+    }
+
+    /// Replace the full WebDAV files or trash root at the start of the URL with `files:` or `trash:`.
+    /// For example, `https://cloud.example.com/nextcloud/remote.php/dav/files/alice/Team/Docs` becomes `files:/Team/Docs`.
+    /// Returns `nil` if neither the configured roots nor the forms returned by the DAV response parser match.
+    static func davRelativePath(forURL url: String, accountBaseURL: String, backendUserID: String) -> String? {
+        guard !backendUserID.isEmpty else { return nil }
+
+        func relativeLocation(underAccountBaseURL base: String) -> String? {
+            for root in DAVRoot.allCases {
+                if let suffix = pathSuffix(of: url, underRoot: root.rootURL(accountBaseURL: base, backendUserID: backendUserID)) {
+                    return root.rawValue + suffix
+                }
+            }
+            return nil
+        }
+
+        if let location = relativeLocation(underAccountBaseURL: accountBaseURL) {
+            return location
+        }
+
+        let decodedAccountBaseURL = percentDecodedAccountBaseURL(accountBaseURL)
+        if decodedAccountBaseURL != accountBaseURL, let location = relativeLocation(underAccountBaseURL: decodedAccountBaseURL) {
+            return location
+        }
+
+        // NextcloudKit builds the response URL from the origin and the decoded DAV href.
+        guard let configuredURL = URL(string: accountBaseURL),
+              let scheme = configuredURL.scheme,
+              let host = configuredURL.host
         else {
             return nil
         }
 
-        return roots.lazy.flatMap { davResponseForms(of: $0) }.first(where: matches)
+        let port = configuredURL.port.map { ":\($0)" } ?? ""
+        let origin = "\(scheme)://\(host)\(port)"
+        let installationPathComponents = configuredURL.path(percentEncoded: true).split(separator: "/")
+
+        func parserBaseURL(forPathComponents pathComponents: [Substring]) -> String? {
+            guard let decoded = pathComponents.joined(separator: "/").removingPercentEncoding else { return nil }
+            return decoded.isEmpty ? origin : origin + "/" + decoded
+        }
+
+        if let base = parserBaseURL(forPathComponents: installationPathComponents), let location = relativeLocation(underAccountBaseURL: base) {
+            return location
+        }
+
+        // A reverse proxy may also resolve dot segments in the configured webroot.
+        let dotResolvedPathComponents = installationPathComponents.reduce(into: [Substring]()) { components, component in
+            switch component {
+                case ".":
+                    break
+                case "..":
+                    _ = components.popLast()
+                default:
+                    components.append(component)
+            }
+        }
+        guard dotResolvedPathComponents != installationPathComponents else { return nil }
+        return parserBaseURL(forPathComponents: dotResolvedPathComponents).flatMap(relativeLocation(underAccountBaseURL:))
+    }
+
+    /// Expand a `files:` or `trash:` path into an absolute URL for the account.
+    static func absoluteURL(fromDAVRelativePath path: String, accountBaseURL: String, backendUserID: String) -> String? {
+        for root in DAVRoot.allCases {
+            if let suffix = pathSuffix(of: path, underRoot: root.rawValue) {
+                return root.rootURL(accountBaseURL: percentDecodedAccountBaseURL(accountBaseURL), backendUserID: backendUserID) + suffix
+            }
+        }
+        return nil
+    }
+
+    /// NextcloudKit applies URL encoding when sending a request. Decode only the
+    /// configured base, since item paths returned by the DAV parser are already decoded.
+    private static func percentDecodedAccountBaseURL(_ base: String) -> String {
+        guard base.contains("%"), base.contains("://") else { return base }
+        return base.removingPercentEncoding ?? base
+    }
+
+    /// Compare DAV roots byte-for-byte, including the path segment boundary.
+    private static func pathSuffix(of url: String, underRoot root: String) -> String? {
+        if url.utf8.elementsEqual(root.utf8) {
+            return ""
+        }
+        guard url.utf8.starts(with: (root + "/").utf8) else { return nil }
+        return String(decoding: url.utf8.dropFirst(root.utf8.count), as: UTF8.self)
     }
 
     /// Match a parsed DAV path against the configured request URL while checking the row's provenance.
@@ -99,12 +202,15 @@ public struct Account: CustomStringConvertible, Equatable, Sendable {
               sourceMetadata.userId.utf8.elementsEqual(id.utf8),
               ownsDAVReadURL(requestPath)
         else { return false }
-        return davResponseForms(of: requestPath).contains { $0.utf8.elementsEqual(responsePath.utf8) }
+        guard let requestLocation = Self.davRelativePath(forURL: requestPath, accountBaseURL: serverUrl, backendUserID: id),
+              let responseLocation = Self.davRelativePath(forURL: responsePath, accountBaseURL: serverUrl, backendUserID: id)
+        else { return false }
+        return responseLocation.utf8.elementsEqual(requestLocation.utf8)
     }
 
     /// Returns ``davResponseForms(of:below:)`` for a URL below this account's server URL.
     func davResponseForms(of url: String) -> [String] {
-        Self.davResponseForms(of: url, below: serverUrl)
+        Self.davResponseForms(of: url, below: Self.percentDecodedAccountBaseURL(serverUrl))
     }
 
     /// Returns the forms in which the DAV response parser can return a URL below the server URL, the URL itself first.

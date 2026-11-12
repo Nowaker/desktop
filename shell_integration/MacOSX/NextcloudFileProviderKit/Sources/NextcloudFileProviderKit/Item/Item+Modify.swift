@@ -321,7 +321,7 @@ public extension Item {
               let file = files.first,
               !file.ocId.isEmpty
         else { return (nil, error) }
-        if !file.fullUrlMatches(path) {
+        if !file.matchesResponseItemURL(path) {
             let response = file.toItemMetadata()
             guard account.matchesDAVResponsePath(response.remotePath(), to: path, sourceMetadata: response) else {
                 return (nil, error)
@@ -371,7 +371,7 @@ public extension Item {
             }
             guard files.count == 1,
                   let file = files.first,
-                  file.fullUrlMatches(remotePath)
+                  file.matchesResponseItemURL(remotePath)
             else {
                 logger.error("The move path lookup did not return exactly the requested item.", [.item: itemIdentifier, .url: remotePath])
                 throw NSFileProviderError(.cannotSynchronize)

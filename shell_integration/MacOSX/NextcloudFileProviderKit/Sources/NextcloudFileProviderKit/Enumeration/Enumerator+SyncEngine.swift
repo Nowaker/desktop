@@ -88,7 +88,7 @@ extension Enumerator {
         serverUrl: String,
         account: Account,
         dbManager: FilesDatabaseManager,
-        files: [NKFile],
+        files filesFromResponse: [NKFile],
         pageIndex: Int?,
         cachedSince: Date? = nil,
         listingStart: Date? = nil,
@@ -115,7 +115,7 @@ extension Enumerator {
             return await dbManager.perform { dbManager in
                 var changes = ChangeSet()
                 let (metadatas, error) = handlePagedReadResults(
-                    files: files,
+                    files: filesFromResponse,
                     pageIndex: pageIndex,
                     cachedSince: cachedSince,
                     listingStart: listingStart,
@@ -130,11 +130,6 @@ extension Enumerator {
             }
         }
 
-        // The parser can return the folder at a normalized form of the path read, which its stored children carry.
-        let listedServerUrl = account.davResponseForms(of: serverUrl).first { form in
-            files.contains { files.isDirectoryToRead($0, directoryToRead: form) }
-        } ?? serverUrl
-
         // Non-paginated path (older servers / change enumeration): conversion is parallelized and the
         // persist is a single batched transaction. Signpost each so its cost is comparable, in a trace,
         // against the paginated path.
@@ -142,9 +137,9 @@ extension Enumerator {
         let convDirState = signposter.beginInterval(
             "ConvertDirectoryMetadata",
             id: signposter.makeSignpostID(),
-            "serverUrl=\(serverUrl, privacy: .public) files=\(files.count)"
+            "serverUrl=\(serverUrl, privacy: .public) files=\(filesFromResponse.count)"
         )
-        let convertedDirectory = await files.toSendableDirectoryMetadata(account: account, directoryToRead: listedServerUrl)
+        let convertedDirectory = await filesFromResponse.toSendableDirectoryMetadata(account: account, requestedDirectoryURL: serverUrl)
         signposter.endInterval("ConvertDirectoryMetadata", convDirState)
 
         guard var (directory, _, files) = convertedDirectory else {
@@ -171,6 +166,13 @@ extension Enumerator {
             directory.visitedDirectory = true
         }
 
+        // Look up cached children by the URL the parser returned as well as the URL we requested.
+        let responseDirectoryURL = filesFromResponse.first { $0.matchesRequestedDirectoryURL(serverUrl) }.map { response in
+            directory.ocId == NSFileProviderItemIdentifier.rootContainer.rawValue
+                ? response.serverUrl
+                : response.serverUrl + "/" + response.fileName
+        }
+
         files.insert(directory, at: 0)
 
         guard !isCancelled() else { return (nil, nil, .cancelled) }
@@ -185,7 +187,7 @@ extension Enumerator {
             let result = Result {
                 try dbManager.reconcileDepth1Read(
                     account: account.ncKitAccount,
-                    serverUrl: listedServerUrl,
+                    serverUrl: serverUrl,
                     updatedMetadatas: files,
                     keepExistingDownloadState: true,
                     preserveDeletedTarget: preserveDeletedTarget,
@@ -193,6 +195,7 @@ extension Enumerator {
                     listedWithoutStoredRow: listedWithoutStoredRow,
                     storedAtListingStart: storedAtListingStart,
                     readStartedAt: readStartedAt,
+                    responseDirectoryURL: responseDirectoryURL,
                     persistDeletions: persistDeletions,
                     confirmedFinderDirectory: persistDeletions ? nil : expectedDirectoryOcId.map { ($0, serverUrl) },
                     isCancelled: isCancelled
@@ -432,10 +435,7 @@ extension Enumerator {
         let isFollowUpPaginatedRequest = (pageSettings?.index ?? 0) > 0
         if let expectedDirectoryOcId, !isFollowUpPaginatedRequest {
             // A path may now refer to a different item from the one the caller expects there.
-            let forms = account.davResponseForms(of: serverUrl)
-            let target = files.first { file in
-                forms.contains { files.isDirectoryToRead(file, directoryToRead: $0) }
-            }?.toItemMetadata()
+            let target = files.first { $0.matchesRequestedDirectoryURL(serverUrl) }?.toItemMetadata()
             guard let target, target.directory, target.ocId == expectedDirectoryOcId, target.account == account.ncKitAccount else {
                 logger.error("Read directory is no longer the expected item.", [.item: expectedDirectoryOcId, .url: serverUrl])
                 return RemoteReadResult(error: .invalidData)
@@ -494,10 +494,10 @@ extension Enumerator {
         }
 
         if !isFollowUpPaginatedRequest {
-            guard receivedFile.directory ||
-                serverUrl == dbManager.account.davFilesUrl ||
-                receivedFile.fullUrlMatches(dbManager.account.davFilesUrl + "/.") ||
-                (receivedFile.fileName == NextcloudKit.shared.nkCommonInstance.rootFileName && receivedFile.serverUrl == dbManager.account.davFilesUrl)
+            guard receivedFile.directory
+                || serverUrl == dbManager.account.davFilesUrl
+                || receivedFile.matchesResponseItemURL(dbManager.account.davFilesUrl + "/.")
+                || (receivedFile.fileName == NextcloudKit.shared.nkCommonInstance.rootFileName && receivedFile.serverUrl == dbManager.account.davFilesUrl)
             else {
                 logger.debug("Read item is a file, converting.", [.url: serverUrl])
                 return await finishTargetRead(receivedFile.toItemMetadata())
