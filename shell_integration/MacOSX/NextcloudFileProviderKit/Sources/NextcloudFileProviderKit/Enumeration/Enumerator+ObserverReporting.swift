@@ -191,19 +191,22 @@ extension Enumerator {
         remoteInterface: RemoteInterface,
         dbManager: FilesDatabaseManager
     ) {
+        // An older version could queue a root deletion after a failed read of the Files endpoint.
+        let deletedItemsToReport = deleted.filter { !$0.isFilesRoot }
+
         // Per-item trace so a debug archive can reconstruct exactly which items each batch carried.
         for metadata in updated {
             logger.debug("Reporting updated item in change batch.", [.item: metadata.ocId, .name: metadata.fileName])
         }
 
-        for metadata in deleted {
+        for metadata in deletedItemsToReport {
             logger.debug("Reporting deleted item in change batch.", [.item: metadata.ocId, .name: metadata.fileName])
         }
 
         reportBatchUpdates(
             observer,
             updated: updated,
-            deleted: deleted,
+            deleted: deletedItemsToReport,
             anchor: anchor,
             moreComing: moreComing,
             acknowledgement: acknowledgement,

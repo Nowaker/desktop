@@ -186,9 +186,10 @@ extension FilesDatabaseManager {
                 limit: endSequence - session.nextSequence,
                 in: db
             ).compactMap { item -> (ocId: String, revision: Int64?)? in
-                guard item.deleted, let metadata = try? decoder.decode(SendableItemMetadata.self, from: item.metadataData) else {
-                    return nil
-                }
+                guard item.deleted,
+                      let metadata = try? decoder.decode(SendableItemMetadata.self, from: item.metadataData),
+                      !metadata.isFilesRoot
+                else { return nil }
                 return (ocId: metadata.ocId, revision: item.revision)
             }
 
