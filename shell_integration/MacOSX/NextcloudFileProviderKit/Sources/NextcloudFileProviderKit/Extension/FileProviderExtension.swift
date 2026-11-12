@@ -127,6 +127,7 @@ import OSLog
         }
     ) {
         self.domain = domain
+        self.databaseDirectory = databaseDirectory
         let manager = NSFileProviderManager(for: domain)
         self.manager = manager
         createUploadJournalCleanup = CreateUploadJournalCleanup { completion in
@@ -144,7 +145,6 @@ import OSLog
 
         // Set up NextcloudKit.
         self.ncKit = ncKit
-        self.databaseDirectory = databaseDirectory
         self.makeDAVValidationSession = makeDAVValidationSession
         _ = Self.nextcloudKitLoggingConfiguration
         logger.info("NextcloudKit logging configured.", [.url: NKLogFileManager.shared.currentLogFileURL()])
@@ -902,34 +902,37 @@ import OSLog
                 return
             }
 
-            await performSetup(account: account, generation: generation, userAgent: userAgent, completionHandler: completionHandler)
-            clearPendingAccount(matching: account)
+            await performSetup(account: account, generation: generation, userAgent: userAgent) { error in
+                self.clearPendingAccount(matching: account, generation: generation)
+                completionHandler?(error)
+            }
         }
 
         setupChain = next
         setupLock.unlock()
     }
 
-    ///
-    /// Synchronous cleanup helper used by the ``setupChain`` continuation so the lock acquisition
-    /// stays out of the surrounding asynchronous context. `NSLock.lock()` / `unlock()` are
-    /// unavailable from async functions in Swift 6 because awaiting across them can deadlock the
-    /// cooperative thread pool; doing the lock dance inside this synchronous method sidesteps the
-    /// diagnostic without changing the semantics.
-    ///
-    private func clearPendingAccount(matching account: Account) {
-        setupLock.lock()
-
-        if pendingAccount == account {
-            pendingAccount = nil
+    /// Allow another setup for this account before notifying the caller of the result.
+    private func clearPendingAccount(matching account: Account, generation: Int) {
+        setupLock.withLock {
+            if generation == setupGeneration, pendingAccount == account {
+                pendingAccount = nil
+            }
         }
-
-        setupLock.unlock()
     }
 
-    ///
+    /// Load the credentials for the last account whose database setup succeeded.
+    func storedAccountForAuthentication() -> Account? {
+        setupLock.withLock {
+            guard let identity = config.configuredDAVAccountIdentity,
+                  let password = keychain.getPassword(for: identity.username)
+            else { return nil }
+
+            return Account(davAccountIdentity: identity, password: password)
+        }
+    }
+
     /// Store and publish the authenticated account, unless ``removeAccount()`` superseded its setup.
-    ///
     func publishAccount(_ account: Account, generation: Int, userAgent: String) -> FileProviderErrorCode? {
         setupLock.lock()
         defer { setupLock.unlock() }
@@ -943,9 +946,7 @@ import OSLog
             return .credentialStorageUnavailable
         }
 
-        config.serverUrl = account.serverUrl
-        config.user = account.username
-        config.userId = account.id
+        config.recordAccountAfterDatabaseSetup(account)
         createUploadJournalCleanup.setDatabase(nil)
         ncKit.appendSession(account: account, userAgent: userAgent)
         ncAccount = account
@@ -1025,6 +1026,12 @@ import OSLog
                 return
             case .success:
                 logger.info("Successfully authenticated.")
+        }
+
+        guard setupLock.withLock({ generation == setupGeneration }) else {
+            logger.info("Cancelling domain account setup because the account was removed meanwhile.")
+            completionHandler?(NSError(.missingAccountInformation))
+            return
         }
 
         // Opening the database may import or migrate it, so it happens off the main actor.
