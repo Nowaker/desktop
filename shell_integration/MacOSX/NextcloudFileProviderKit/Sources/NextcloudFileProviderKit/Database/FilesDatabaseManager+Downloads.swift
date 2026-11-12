@@ -97,15 +97,19 @@ extension FilesDatabaseManager {
     /// Register `operation` as the item's download owner and mark the item as downloading.
     /// For a folder child, first check `listedMetadata` from the parent listing against the current row.
     /// A listed package member can be staged while its row is still marked deleted.
+    /// Return nil if the item is missing or the listing is stale.
+    /// Throw if a pending local edit prevents the download or the database write fails.
     func beginDownload(
         _ operation: DownloadOperation,
         listedMetadata: SendableItemMetadata? = nil,
         allowsDeletedPackageMember: Bool = false
-    ) -> SendableItemMetadata? {
+    ) throws -> SendableItemMetadata? {
         let ocId = operation.ocId
-        let (metadata, supersededOperation): (SendableItemMetadata?, DownloadOperation?) = Self.downloadOperations.withLock { operations in
-            guard !hasActiveItemModification(ocId: ocId) else { return (nil, nil) }
-            let metadata = write("Could not start download in database.", [.item: ocId]) { db -> SendableItemMetadata? in
+        let (metadata, supersededOperation): (SendableItemMetadata?, DownloadOperation?) = try Self.downloadOperations.withLock { operations in
+            guard !hasActiveItemModification(ocId: ocId) else {
+                throw NSFileProviderError(.cannotSynchronize)
+            }
+            let metadata = try write(durability: .full) { db -> SendableItemMetadata? in
                 guard var item = try itemMetadata(ocId: ocId, in: db) else { return nil }
                 if item.deleted {
                     guard allowsDeletedPackageMember,
@@ -115,19 +119,19 @@ extension FilesDatabaseManager {
                     else { return nil }
                 }
                 if item.status == Status.uploadAwaitingReconciliation.rawValue || item.isPendingConflictCopy {
-                    return nil
+                    throw NSFileProviderError(.cannotSynchronize)
                 }
                 if item.retainsLocalUpload {
                     // A guarded fetch can materialize server bytes while preserving the local upload state.
                     guard !item.downloaded || !item.hasPendingUpload,
                           etagForConditionalWrite(item.etag) != nil
                     else {
-                        return nil
+                        throw NSFileProviderError(.cannotSynchronize)
                     }
                     if let listedMetadata {
                         guard item.remotePath().utf8.elementsEqual(listedMetadata.remotePath().utf8),
                               item.etag.utf8.elementsEqual(listedMetadata.etag.utf8)
-                        else { return nil }
+                        else { throw NSFileProviderError(.cannotSynchronize) }
                     }
                     return item.metadata
                 }
@@ -151,7 +155,7 @@ extension FilesDatabaseManager {
                     try item.upsertRow(db)
                 }
                 return item.metadata
-            } ?? nil
+            }
             guard let metadata else { return (nil, nil) }
             let supersededOperation = operations[storeIdentity]?[ocId]?.operation
             operations[storeIdentity, default: [:]][ocId] = (
@@ -335,6 +339,8 @@ extension FilesDatabaseManager {
                     else {
                         throw NSError.fileProviderErrorForNonExistentItem(withIdentifier: NSFileProviderItemIdentifier(ocId))
                     }
+                    // Preserve the transfer status if an upload started during this download.
+                    guard !item.hasUnfinishedUpload else { throw NSFileProviderError(.cannotSynchronize) }
                     if started.wasDeleted {
                         // Only folder completion can publish a deleted package member.
                         guard !downloaded else { throw NSFileProviderError(.cannotSynchronize) }

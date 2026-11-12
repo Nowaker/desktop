@@ -787,8 +787,8 @@ import OSLog
 
         if let enumerateMaterializedItems {
             enumerateMaterializedItems(observer, startingPage)
-        } else {
-            manager?.enumeratorForMaterializedItems().enumerateItems(for: observer, startingAt: startingPage)
+        } else if let manager {
+            observer.enumerateItems(using: manager.enumeratorForMaterializedItems())
         }
     }
 

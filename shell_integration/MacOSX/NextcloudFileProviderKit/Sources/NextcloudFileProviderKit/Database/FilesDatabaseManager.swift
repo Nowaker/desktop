@@ -1811,6 +1811,7 @@ public final class FilesDatabaseManager: Sendable {
                 continue
             }
             if existing.hasPendingUpload {
+                guard !fetchingDirectoryContents else { throw NKError.staleRemoteRead }
                 if existing.isPendingConflictCopy {
                     if let relocated = relocatedFailedUpload(existing, to: incoming, readStartedAt: readStartedAt, movingAcceptedConflictCopy: true) {
                         copies[ocId] = relocated
@@ -1974,7 +1975,7 @@ public final class FilesDatabaseManager: Sendable {
         _ metadata: SendableItemMetadata,
         status: Status
     ) -> SendableItemMetadata? {
-        write("Could not update status for item metadata.", [.item: metadata.ocId, .eTag: metadata.etag, .name: metadata.fileName]) { db in
+        write("Could not update status for item metadata.", [.item: metadata.ocId, .eTag: metadata.etag, .name: metadata.fileName]) { db -> SendableItemMetadata? in
             guard var record = try itemMetadata(ocId: metadata.ocId, in: db) else {
                 logger.debug("Cannot update the status of a missing item.", [.item: metadata.ocId])
                 return nil
@@ -2003,7 +2004,7 @@ public final class FilesDatabaseManager: Sendable {
             ])
 
             return record.metadata
-        }
+        } ?? nil
     }
 
     /// Save the upload session before sending content. A conflict-copy retry must verify a possible prior write before trying to create the copy again.
