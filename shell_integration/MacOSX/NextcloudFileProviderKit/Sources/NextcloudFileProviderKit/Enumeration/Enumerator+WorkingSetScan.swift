@@ -50,6 +50,10 @@ extension Enumerator {
                 logger.debug("Working-set change buffer not primed for anchor \(anchorKey); deriving changes.", [.account: account])
 
                 let serverChanges = await scanMaterialisedItemsForRemoteChanges()
+                guard dbManager.isForCurrentDAVAccount() else {
+                    observer.finishEnumeratingWithError(NSFileProviderError(.syncAnchorExpired))
+                    return
+                }
                 dbManager.workingSetResumeRequest.record(serverChanges.stoppedAtDeadline)
                 let localChanges = dbManager.pendingWorkingSetChanges(since: date)
                 // A tombstone which a pass that stopped early could not revive is not a deletion.

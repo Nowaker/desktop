@@ -88,7 +88,7 @@ extension Enumerator {
         serverUrl: String,
         account: Account,
         dbManager: FilesDatabaseManager,
-        files filesFromResponse: [NKFile],
+        files: [NKFile],
         pageIndex: Int?,
         cachedSince: Date? = nil,
         listingStart: Date? = nil,
@@ -115,7 +115,7 @@ extension Enumerator {
             return await dbManager.perform { dbManager in
                 var changes = ChangeSet()
                 let (metadatas, error) = handlePagedReadResults(
-                    files: filesFromResponse,
+                    files: files,
                     pageIndex: pageIndex,
                     cachedSince: cachedSince,
                     listingStart: listingStart,
@@ -137,9 +137,9 @@ extension Enumerator {
         let convDirState = signposter.beginInterval(
             "ConvertDirectoryMetadata",
             id: signposter.makeSignpostID(),
-            "serverUrl=\(serverUrl, privacy: .public) files=\(filesFromResponse.count)"
+            "serverUrl=\(serverUrl, privacy: .public) files=\(files.count)"
         )
-        let convertedDirectory = await filesFromResponse.toSendableDirectoryMetadata(requestedDirectoryURL: serverUrl)
+        let convertedDirectory = await files.toSendableDirectoryMetadata(requestedDirectoryURL: serverUrl)
         signposter.endInterval("ConvertDirectoryMetadata", convDirState)
 
         guard var (directory, _, files) = convertedDirectory else {
@@ -166,13 +166,6 @@ extension Enumerator {
             directory.visitedDirectory = true
         }
 
-        // Look up cached children by the URL the parser returned as well as the URL we requested.
-        let responseDirectoryURL = filesFromResponse.first { $0.matchesRequestedDirectoryURL(serverUrl) }.map { response in
-            directory.ocId == NSFileProviderItemIdentifier.rootContainer.rawValue
-                ? response.serverUrl
-                : response.serverUrl + "/" + response.fileName
-        }
-
         files.insert(directory, at: 0)
 
         guard !isCancelled() else { return (nil, nil, .cancelled) }
@@ -195,7 +188,6 @@ extension Enumerator {
                     listedWithoutStoredRow: listedWithoutStoredRow,
                     storedAtListingStart: storedAtListingStart,
                     readStartedAt: readStartedAt,
-                    responseDirectoryURL: responseDirectoryURL,
                     persistDeletions: persistDeletions,
                     confirmedFinderDirectory: persistDeletions ? nil : expectedDirectoryOcId.map { ($0, serverUrl) },
                     isCancelled: isCancelled

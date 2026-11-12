@@ -41,20 +41,16 @@ public extension FilesDatabaseManager {
         }
 
         return read("Could not read the rows stored at a path.", [.url: serverUrl]) { db in
-            var paths: [String: String] = [:]
-            let rows = try Row.fetchCursor(
-                db,
-                ItemMetadataRecord
-                    .select(ItemMetadataRecord.Columns.ocId, ItemMetadataRecord.Columns.serverUrl, ItemMetadataRecord.Columns.fileName)
-                    .filter(
-                        self.matchesParentDirectoryURL(serverUrl, includingDescendants: false)
-                            || self.matchesParentURLAndFileName(parentURL: String(serverUrl[..<slash]), fileName: String(serverUrl[serverUrl.index(after: slash)...]))
-                    )
-            )
-            while let row = try rows.next() {
-                paths[row[0]] = (row[1] as String) + "/" + (row[2] as String)
-            }
-            return paths
+            let records = try ItemMetadataRecord
+                .filter(
+                    self.matchesParentDirectoryURL(serverUrl, includingDescendants: false)
+                        || self.matchesParentURLAndFileName(
+                            parentURL: String(serverUrl[..<slash]),
+                            fileName: String(serverUrl[serverUrl.index(after: slash)...])
+                        )
+                )
+                .fetchRecords(db, logger: self.logger)
+            return Dictionary(uniqueKeysWithValues: records.map { ($0.ocId, $0.metadata.remotePath()) })
         }
     }
 
@@ -552,7 +548,7 @@ extension FilesDatabaseManager {
             let movedServerUrl = oldServerUrl.replacingOccurrences(
                 of: oldDirectoryServerUrl, with: newDirectoryServerUrl
             )
-            childItem.updateLocation(serverUrl: movedServerUrl, fileName: childItem.fileName)
+            childItem.updateLocation(parentURL: movedServerUrl, fileName: childItem.fileName, domainAccount: account)
             childItem.lockToken = nil
             childItem.syncTime = Date()
             try childItem.upsertRow(db)
@@ -565,9 +561,12 @@ extension FilesDatabaseManager {
             )
         }
 
+        let destinationAccountKey = account.davRelativePath(forURL: newDirectoryServerUrl) == nil
+            ? directoryMetadata.account
+            : account.ncKitAccount
         return try ItemMetadataRecord
             .filter(
-                ItemMetadataRecord.Columns.account == directoryMetadata.account
+                ItemMetadataRecord.Columns.account == destinationAccountKey
                     && matchesParentDirectoryURL(newDirectoryServerUrl, includingDescendants: true)
             )
             .fetchRecords(db, logger: logger)

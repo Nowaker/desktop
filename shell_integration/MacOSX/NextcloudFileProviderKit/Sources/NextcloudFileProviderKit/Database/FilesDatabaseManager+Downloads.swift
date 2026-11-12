@@ -273,7 +273,7 @@ extension FilesDatabaseManager {
                         }
                         if activeDownloads[metadata.ocId]?.abandonedUpload == nil {
                             // Rebuild the row so its indexed location keys follow the listed path.
-                            try ItemMetadataRecord(metadata).upsertRow(db)
+                            try ItemMetadataRecord(metadata, domainAccount: self.account).upsertRow(db)
                         }
                     }
                     try operation.cancellation.checkCancellation()

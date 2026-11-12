@@ -810,7 +810,7 @@ struct EnumeratorPersistenceTests {
     private func expectWorkingSetToSkip404(at previousAccount: Account) async throws {
         try storeFolderAndFile(at: previousAccount)
         let stalePath = previousAccount.davFilesUrl + "/" + folder.name
-        let storedFolder = try #require(manager.itemMetadata(ocId: folder.identifier))
+        let storedFolder = try #require(manager.itemMetadatas(account: account.ncKitAccount).first { $0.ocId == folder.identifier })
         try #require(storedFolder.urlBase == previousAccount.serverUrl)
         try #require(storedFolder.remotePath() == stalePath)
         remote.enumerateErrorBySuffix[stalePath] = NKError(statusCode: 404, fallbackDescription: "File not found")
@@ -821,15 +821,19 @@ struct EnumeratorPersistenceTests {
 
         try await observer.enumerateChanges(from: anchor)
 
-        #expect(remote.readOperationCount == 0, "Nothing of the active account is materialised, so nothing is listed.")
         #expect(observer.changedItems.isEmpty)
         #expect(observer.deletedItemIdentifiers.isEmpty)
-        #expect(observer.finishes.last?.anchor.rawValue != anchor.rawValue)
-        #expect(manager.itemMetadata(ocId: folder.identifier)?.deleted == false)
-        #expect(manager.itemMetadata(ocId: file.identifier)?.deleted == false)
+        let finalAnchor = try #require(observer.finishes.last?.anchor)
+        #expect(finalAnchor.rawValue != anchor.rawValue)
+
+        let snapshot = try MockEnumerationObserver(enumerator: makeEnumerator(.workingSet))
+        try await snapshot.enumerateItems()
+        #expect(snapshot.items.isEmpty)
+        #expect(remote.readOperationCount == 0, "Nothing of the active account is materialised, so nothing is listed.")
+        expectStaleRowsRetained()
     }
 
-    @Test func containerSkipsAStaleURLThatWouldReturnAnEmpty207() async throws {
+    @Test func containerSkipsAnItemOutsideTheCurrentDAVRoot() throws {
         let previousAccount = Account(
             user: account.username,
             id: account.id + "-previous",
@@ -837,24 +841,13 @@ struct EnumeratorPersistenceTests {
             password: account.password
         )
         try storeFolderAndFile(at: previousAccount)
-        // The mock serves the old collection without its cached child.
-        remote.injectMock(previousAccount)
-        remote.rootItem?.remotePath = previousAccount.davFilesUrl
-        folder.remotePath = previousAccount.davFilesUrl + "/" + folder.name
-        folder.userId = previousAccount.id
-        folder.children = []
-        remote.enumerateResponseStatusCode = 207
-        let observer = try MockChangeObserver(enumerator: makeEnumerator(.init(folder.identifier)))
 
-        await #expect(throws: NSFileProviderError(.cannotSynchronize)) {
-            try await observer.enumerateChanges(from: Enumerator.syncAnchor(at: anchorDate, storeIdentity: manager.storeIdentity))
+        #expect(throws: NSFileProviderError(.noSuchItem)) {
+            _ = try makeEnumerator(.init(folder.identifier))
         }
 
         #expect(remote.readOperationCount == 0)
-        #expect(observer.changedItems.isEmpty)
-        #expect(observer.deletedItemIdentifiers.isEmpty)
-        #expect(manager.itemMetadata(ocId: folder.identifier)?.deleted == false)
-        #expect(manager.itemMetadata(ocId: file.identifier)?.deleted == false)
+        expectStaleRowsRetained()
     }
 
     @Test(arguments: [NSFileProviderItemIdentifier.rootContainer.rawValue, "server-root-id"])
@@ -901,6 +894,18 @@ struct EnumeratorPersistenceTests {
         remote.enumerateErrorBySuffix = ["/folder": NKError(statusCode: 404, fallbackDescription: "File not found")]
         remote.rootItem?.children = []
         let observer = try MockChangeObserver(enumerator: makeEnumerator(.workingSet))
+        observer.beforeFinishEnumeratingChanges = {
+            // Finishing the batch acknowledges the deletion and removes the row.
+            let afterScan = Date()
+            let changes = manager.pendingWorkingSetChanges(since: anchorDate)
+            guard let deletion = changes?.deleted.first(where: { $0.ocId == folder.identifier }) else {
+                Issue.record("The working-set scan did not save a deletion after the incoming anchor.")
+                return
+            }
+            #expect(deletion.syncTime > anchorDate)
+            #expect(deletion.syncTime <= afterScan)
+            #expect(manager.pendingWorkingSetChanges(since: afterScan)?.deleted.isEmpty == true)
+        }
 
         try await observer.enumerateChanges(from: Enumerator.syncAnchor(at: anchorDate, storeIdentity: manager.storeIdentity))
 
@@ -1171,6 +1176,14 @@ struct EnumeratorPersistenceTests {
         #expect(!reportedFile.capabilities.contains(.allowsWriting))
         #expect(recovered.page == nil)
         #expect(manager.itemMetadata(ocId: file.identifier)?.etag == "file-v1")
+    }
+
+    private func expectStaleRowsRetained() {
+        let retained = manager.itemMetadatas(account: account.ncKitAccount)
+        for identifier in [folder.identifier, file.identifier] {
+            #expect(manager.itemMetadata(ocId: identifier) == nil)
+            #expect(retained.first { $0.ocId == identifier }?.deleted == false)
+        }
     }
 
     @Test(arguments: [Status.inUpload, .uploading, .uploadError].map(\.rawValue))
