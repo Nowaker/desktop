@@ -148,7 +148,11 @@ public extension ItemMetadata {
     }
 
     internal var hasPendingUpload: Bool {
-        !deleted && (isUpload || (!uploaded && hasUploadError))
+        !deleted && hasUnfinishedUpload
+    }
+
+    internal var hasUnfinishedUpload: Bool {
+        isUpload || (!uploaded && hasUploadError)
     }
 
     /// A listing can refresh the server version while a rejected edit still needs reconciliation.

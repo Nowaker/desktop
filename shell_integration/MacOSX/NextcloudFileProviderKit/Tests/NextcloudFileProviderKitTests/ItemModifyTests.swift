@@ -303,7 +303,6 @@ final class ItemModifyTests: NextcloudFileProviderKitTestCase {
         @Sendable func assertListingReportsPendingUpload() async {
             let listing = await Enumerator.readServerUrl(
                 Self.account.davFilesUrl,
-                account: Self.account,
                 remoteInterface: listingInterface,
                 dbManager: dbManager,
                 depth: .targetAndDirectChildren,
@@ -619,7 +618,6 @@ final class ItemModifyTests: NextcloudFileProviderKitTestCase {
         remoteItem.remotePath = account.davFilesUrl + "/" + rediscoveredFilename
         let read = await Enumerator.readServerUrl(
             remoteItem.remotePath,
-            account: account,
             remoteInterface: remoteInterface,
             dbManager: dbManager,
             depth: .target,
@@ -657,17 +655,6 @@ final class ItemModifyTests: NextcloudFileProviderKitTestCase {
         XCTAssertEqual(remoteFolder.children.map(\.identifier), [original.ocId])
     }
 
-    /// Real Nextcloud servers echo the upload's `X-OC-Mtime` back via a
-    /// `Last-Modified` IMF-fixdate, which collapses to 1 s precision. APFS stores
-    /// sub-second mtimes, so if the file provider trusted the server's response
-    /// the returned `Item.contentModificationDate` would drift down by hundreds
-    /// of milliseconds — and AppKit/NSDocument-based editors (Xcode, TextEdit)
-    /// would interpret that drift as "the item has been changed on disk by
-    /// another application" right after their own save.
-    /// Regression test for that scenario: configure the mock to truncate the
-    /// upload response date to 1 s precision, save a sub-second mtime, and
-    /// verify the resulting `Item` and the persisted metadata both preserve the
-    /// exact local value rather than the truncated one.
     func testModifyFilePreservesLocalContentModificationDateWhenServerTruncates() async throws {
         let remoteInterface = MockRemoteInterface(account: Self.account, rootItem: rootItem)
         remoteInterface.uploadResponseMtimeTruncation = 1.0
@@ -1189,7 +1176,6 @@ final class ItemModifyTests: NextcloudFileProviderKitTestCase {
 
         let read = await Enumerator.readServerUrl(
             Self.account.davFilesUrl,
-            account: Self.account,
             remoteInterface: remoteInterface,
             dbManager: Self.dbManager,
             depth: .targetAndDirectChildren,

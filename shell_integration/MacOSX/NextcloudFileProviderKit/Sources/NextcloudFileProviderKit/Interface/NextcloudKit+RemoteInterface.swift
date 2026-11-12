@@ -437,29 +437,27 @@ extension NextcloudKit: RemoteInterface {
         }
     }
 
-    public func tryAuthenticationAttempt(
-        account: Account,
-        options _: NKRequestOptions = .init(),
-        taskHandler _: @escaping (_ task: URLSessionTask) -> Void = { _ in }
-    ) async -> AuthenticationAttemptResultState {
-        await tryAuthenticationAttempt(account: account, sessionKey: account.ncKitAccount)
-    }
-
-    func tryAuthenticationAttempt(
+    func validateDAVCredentials(
         account: Account,
         sessionKey: String,
-        options: NKRequestOptions = .init()
+        options: NKRequestOptions,
+        taskHandler: @escaping (_ task: URLSessionTask) -> Void = { _ in }
     ) async -> AuthenticationAttemptResultState {
         let (_, files, response, error) = await readFileOrFolderAsync(
             serverUrlFileName: account.davFilesUrl + "/",
             depth: EnumerateDepth.target.rawValue,
             account: sessionKey,
-            options: options
+            options: options,
+            taskHandler: taskHandler
         )
 
         guard error == .success else {
-            nkLog(error: "Error in auth check: \(error.errorDescription)")
-            return error.isCouldntConnectError ? .connectionError : .authenticationError
+            let statusCode = response?.response?.statusCode ?? error.errorCode
+            let clientErrorStatusCodes = 400 ..< 500
+            let retryableClientErrorStatusCodes = [408, 429]
+            let isDefinitiveClientError = clientErrorStatusCodes.contains(statusCode)
+                && !retryableClientErrorStatusCodes.contains(statusCode)
+            return error.isUnauthenticatedError || isDefinitiveClientError ? .authenticationError : .connectionError
         }
 
         let multiStatusCode = 207
@@ -471,13 +469,6 @@ extension NextcloudKit: RemoteInterface {
             return .authenticationError
         }
 
-        // NextcloudKit puts the full URL in serverUrl when it recognizes the files root.
-        let rootURL = if root.fileName == nkCommonInstance.rootFileName, root.serverUrl.hasSuffix(root.path + account.id) {
-            root.serverUrl
-        } else {
-            root.serverUrl + "/" + root.fileName
-        }
-        let expectedRoots = account.davResponseForms(of: account.davFilesUrl)
-        return expectedRoots.contains { $0.utf8.elementsEqual(rootURL.utf8) } ? .success : .authenticationError
+        return root.matchesRequestedDirectoryURL(account.davFilesUrl) ? .success : .authenticationError
     }
 }

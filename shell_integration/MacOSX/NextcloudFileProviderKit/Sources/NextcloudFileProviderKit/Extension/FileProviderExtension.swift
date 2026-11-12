@@ -4,6 +4,7 @@
 @preconcurrency import FileProvider
 import NextcloudFileProviderXPC
 import NextcloudKit
+import os
 import OSLog
 
 ///
@@ -17,6 +18,8 @@ import OSLog
     /// The file provider domain managed by this file provider extension implementation.
     ///
     let domain: NSFileProviderDomain
+    /// File Provider may report a completed download after account setup replaces the database manager.
+    private let pendingMaterializations = PendingMaterializationRegistry()
 
     ///
     /// The password of the account, cached for when the main app cannot hand it over.
@@ -30,6 +33,7 @@ import OSLog
     ///
     let manager: NSFileProviderManager?
     let createUploadJournalCleanup: CreateUploadJournalCleanup
+    private let enumerateMaterializedItems: ((any NSFileProviderEnumerationObserver, NSFileProviderPage) -> Void)?
 
     ///
     /// Observation of the process-global `blockSync` user default, used only to notice when synchronization is unblocked.
@@ -62,11 +66,41 @@ import OSLog
     ///
     let ncKit: NextcloudKit
     private let databaseDirectory: URL?
+    private let authenticationRetryDelays: [UInt64]
+    private let accountSwitchDrainTimeout: Duration
     private let makeDAVValidationSession: (NextcloudKit, Account, String) -> String
+    private static let defaultUserAgent = "Nextcloud-macOS/FileProviderExt"
     var thumbnailFetcher = NextcloudFileProviderKit.fetchThumbnails
 
-    var ncAccount: Account?
-    var dbManager: FilesDatabaseManager?
+    /// A request captures this manager once and uses its DAV identity.
+    var dbManager: FilesDatabaseManager? {
+        setupLock.withLock { publishedDatabaseManager }
+    }
+
+    /// Capture the current account and register the request before setup can stop admission.
+    func beginSyncOperation(
+        onStop: (@Sendable () -> Void)? = nil,
+        resumeWrite: (@Sendable () -> Void)? = nil
+    ) throws -> (databaseManager: FilesDatabaseManager, operation: SyncOperations.Operation) {
+        try setupLock.withLock {
+            guard let manager = publishedDatabaseManager else { throw NSFileProviderError(.notAuthenticated) }
+            guard let operation = manager.syncOperations.begin(onStop: onStop, resumeWrite: resumeWrite) else {
+                throw NSFileProviderError(.serverUnreachable)
+            }
+            return (manager, operation)
+        }
+    }
+
+    /// A cancelled read can return after setup sent its initial retry signal.
+    func retryIfStopped(_ operation: SyncOperations.Operation, completion: (Error) -> Void) -> Bool {
+        guard !operation.beginDelivery() else { return false }
+        completion(NSFileProviderError(.serverUnreachable))
+        if dbManager?.syncOperations.isAcceptingWork == true {
+            signalFileProviderToRetryUnreachableRequests()
+        }
+        return true
+    }
+
     var ignoredFiles: IgnoredFilesMatcher?
     lazy var ncKitBackground = NKBackground(nkCommonInstance: ncKit.nkCommonInstance)
 
@@ -76,7 +110,12 @@ import OSLog
 
     // Serialization state for `setupDomainAccount(…)`. See the method for details.
     private let setupLock = NSLock()
-    private var pendingAccount: Account?
+    private var publishedDatabaseManager: FilesDatabaseManager?
+    /// Existing enumerators can resume after signing back into the same DAV account.
+    private var signedOutDatabaseManager: FilesDatabaseManager?
+    private var pendingAccount: (account: Account, id: UUID)?
+    private var materializedItemsRefresh: SyncOperations.Operation?
+    private var materializedItemsRefreshPending = false
     private var setupChain: Task<Void, Never> = Task {}
 
     ///
@@ -84,7 +123,7 @@ import OSLog
     ///
     private(set) var setupGeneration = 0
 
-    // Waiters parked in `awaitAccount(…)` until `ncAccount` is published.
+    // Waiters parked in `awaitDatabaseManager(…)` until account setup publishes the manager.
     let accountReadyLock = NSLock()
     private(set) var accountReadyWaiters = [UUID: CheckedContinuation<Void, Never>]()
 
@@ -122,12 +161,19 @@ import OSLog
         domain: NSFileProviderDomain,
         ncKit: NextcloudKit,
         databaseDirectory: URL? = nil,
+        authenticationRetryDelays: [UInt64] = AuthenticationRetryDelays,
+        accountSwitchDrainTimeout: Duration = .seconds(30),
         makeDAVValidationSession: @escaping (NextcloudKit, Account, String) -> String = {
             $0.makeDAVValidationSession(account: $1, userAgent: $2)
-        }
+        },
+        enumerateMaterializedItems: ((any NSFileProviderEnumerationObserver, NSFileProviderPage) -> Void)? = nil
     ) {
         self.domain = domain
         self.databaseDirectory = databaseDirectory
+        self.authenticationRetryDelays = authenticationRetryDelays
+        self.accountSwitchDrainTimeout = accountSwitchDrainTimeout
+        self.makeDAVValidationSession = makeDAVValidationSession
+        self.enumerateMaterializedItems = enumerateMaterializedItems
         let manager = NSFileProviderManager(for: domain)
         self.manager = manager
         createUploadJournalCleanup = CreateUploadJournalCleanup { completion in
@@ -145,7 +191,6 @@ import OSLog
 
         // Set up NextcloudKit.
         self.ncKit = ncKit
-        self.makeDAVValidationSession = makeDAVValidationSession
         _ = Self.nextcloudKitLoggingConfiguration
         logger.info("NextcloudKit logging configured.", [.url: NKLogFileManager.shared.currentLogFileURL()])
         keychain = Keychain(domain: domain, log: log)
@@ -155,6 +200,11 @@ import OSLog
 
     public func invalidate() {
         logger.debug("File provider extension process is being invalidated.")
+        setupLock.withLock {
+            setupGeneration += 1
+            pendingAccount = nil
+            setupChain.cancel()
+        }
         createUploadJournalCleanup.invalidate()
         blockSyncObservation?.invalidate()
         blockSyncObservation = nil
@@ -204,13 +254,6 @@ import OSLog
         }
     }
 
-    /// Ask File Provider to retry a mutation when the item lookup is temporarily unavailable.
-    /// Returning cannotSynchronize would make File Provider wait for an explicit retry signal.
-    private static let itemLookupRetryErrorForMutations = CocoaError(
-        .xpcConnectionReplyInvalid,
-        userInfo: [NSUnderlyingErrorKey: NSFileProviderError(.cannotSynchronize) as NSError]
-    )
-
     // MARK: - NSFileProviderReplicatedExtension protocol methods
 
     public func item(for identifier: NSFileProviderItemIdentifier, request _: NSFileProviderRequest, completionHandler: @Sendable @escaping (NSFileProviderItem?, Error?) -> Void) -> Progress {
@@ -221,36 +264,32 @@ import OSLog
         Task {
             // Same startup race as `fetchContents`, where answering `notAuthenticated` would
             // make the framework treat the item as unreachable rather than not-ready-yet.
-            let ncAccount: Account
-
+            let (dbManager, operation): (FilesDatabaseManager, SyncOperations.Operation)
             do {
-                ncAccount = try await awaitAccount()
-            } catch {
-                logger.error("Not fetching item because account was never set up.", [.item: identifier])
-                completionHandler(nil, NSFileProviderError(.notAuthenticated))
-                return
-            }
-
-            guard let dbManager else {
-                logger.debug("Not fetching item because database is unavailable.", [.item: identifier])
-                completionHandler(nil, NSFileProviderError(.notAuthenticated))
-                return
-            }
-
-            do {
-                let item = try await Item.lookupItemAndFindParentIdentifier(
-                    identifier: identifier,
-                    account: ncAccount,
-                    remoteInterface: ncKit,
-                    dbManager: dbManager,
-                    includeDeleted: false,
-                    allowsRemoteLookup: !blockSync,
-                    log: log
-                )
-                progress.completedUnitCount = 1
-                completionHandler(item, nil)
+                _ = try await awaitDatabaseManager()
+                (dbManager, operation) = try beginSyncOperation()
             } catch {
                 completionHandler(nil, error)
+                return
+            }
+            operation.run { [self] in
+                do {
+                    let item = try await Item.lookupItemAndFindParentIdentifier(
+                        identifier: identifier,
+                        account: dbManager.account,
+                        remoteInterface: ncKit,
+                        dbManager: dbManager,
+                        includeDeleted: false,
+                        allowsRemoteLookup: !blockSync,
+                        log: log
+                    )
+                    guard !retryIfStopped(operation, completion: { completionHandler(nil, $0) }) else { return }
+                    progress.completedUnitCount = 1
+                    completionHandler(item, nil)
+                } catch {
+                    guard !retryIfStopped(operation, completion: { completionHandler(nil, $0) }) else { return }
+                    completionHandler(nil, error)
+                }
             }
         }
 
@@ -284,10 +323,34 @@ import OSLog
         let progress = Progress()
 
         Task {
-            let (localUrl, updatedItem, error) = await NetworkOperationCancellation(log: log).run(progress: progress) { cancellation in
-                await self.performFetchContents(for: itemIdentifier, progress: progress, cancellation: cancellation, actionId: actionId)
+            await NetworkOperationCancellation(log: log).run(progress: progress) { cancellation in
+                // File Provider can request contents before the main app has supplied the account.
+                do {
+                    _ = try await self.awaitDatabaseManager()
+                    let (dbManager, operation) = try self.beginSyncOperation(onStop: { cancellation.cancel() })
+                    defer { operation.finish() }
+                    let (localUrl, updatedItem, error) = await SyncOperations.Operation.$current.withValue(operation) {
+                        await self.performFetchContents(
+                            for: itemIdentifier,
+                            progress: progress,
+                            cancellation: cancellation,
+                            actionId: actionId,
+                            dbManager: dbManager
+                        )
+                    }
+                    if self.retryIfStopped(operation, completion: { completionHandler(nil, nil, $0) }) {
+                        return
+                    }
+                    completionHandler(localUrl, updatedItem, error)
+                } catch {
+                    if (error as? NSFileProviderError)?.code == .notAuthenticated {
+                        self.insertErrorAction(actionId)
+                    } else {
+                        self.removeSyncAction(actionId)
+                    }
+                    completionHandler(nil, nil, cancellation.isCancelled ? CocoaError(.userCancelled) : error)
+                }
             }
-            completionHandler(localUrl, updatedItem, error)
         }
 
         return progress
@@ -297,43 +360,18 @@ import OSLog
         for itemIdentifier: NSFileProviderItemIdentifier,
         progress: Progress,
         cancellation: NetworkOperationCancellation,
-        actionId: UUID
+        actionId: UUID,
+        dbManager: FilesDatabaseManager
     ) async -> (URL?, Item?, Error?) {
         guard !cancellation.isCancelled else {
             removeSyncAction(actionId)
             return (nil, nil, CocoaError(.userCancelled))
         }
-        // Wait for the account rather than failing outright: the system starts this process and
-        // begins requesting content before the main app has handed the account over, and a
-        // rejected fetch is a download the framework may never ask for again.
-        let ncAccount: Account
-        do {
-            ncAccount = try await awaitAccount()
-        } catch {
-            if cancellation.isCancelled {
-                removeSyncAction(actionId)
-                return (nil, nil, CocoaError(.userCancelled))
-            }
-            logger.error("Not fetching contents for item because account was never set up.", [.item: itemIdentifier])
-            insertErrorAction(actionId)
-            return (nil, nil, NSFileProviderError(.notAuthenticated))
-        }
-
-        guard !cancellation.isCancelled else {
-            removeSyncAction(actionId)
-            return (nil, nil, CocoaError(.userCancelled))
-        }
-        guard let dbManager else {
-            logger.debug("Not fetching contents for item because database is unavailable.", [.item: itemIdentifier])
-            insertErrorAction(actionId)
-            return (nil, nil, NSFileProviderError(.cannotSynchronize))
-        }
-
         let item: Item
         do {
             item = try await Item.lookupItemAndFindParentIdentifier(
                 identifier: itemIdentifier,
-                account: ncAccount,
+                account: dbManager.account,
                 remoteInterface: ncKit,
                 dbManager: dbManager,
                 taskHandler: { cancellation.register(task: $0) },
@@ -380,13 +418,6 @@ import OSLog
         insertSyncAction(actionId)
         logger.debug("Received request to create item.", [.item: itemTemplate.itemIdentifier, .name: itemTemplate.filename])
 
-        guard let ncAccount else {
-            logger.debug("Not creating item because account is not set up yet.", [.item: itemTemplate.itemIdentifier])
-            insertErrorAction(actionId)
-            completionHandler(itemTemplate, [], false, NSFileProviderError(.notAuthenticated))
-            return Progress()
-        }
-
         guard let ignoredFiles else {
             logger.debug("Not creating item because ignore list not set up yet.", [.item: itemTemplate.itemIdentifier])
             insertErrorAction(actionId)
@@ -394,24 +425,27 @@ import OSLog
             return Progress()
         }
 
-        guard let dbManager else {
-            logger.debug("Not creating item because database is unavailable.", [.item: itemTemplate.itemIdentifier])
+        let progress = Progress()
+        let (dbManager, operation): (FilesDatabaseManager, SyncOperations.Operation)
+        do {
+            (dbManager, operation) = try beginSyncOperation(resumeWrite: { progress.resume() })
+        } catch {
+            logger.debug("Not creating item because the account is unavailable.", [.item: itemTemplate.itemIdentifier])
             insertErrorAction(actionId)
-            completionHandler(itemTemplate, [], false, NSFileProviderError(.cannotSynchronize))
+            completionHandler(itemTemplate, [], false, error)
             return Progress()
         }
 
-        let progress = Progress()
         createUploadJournalCleanup.createStarted()
-        Task {
+        operation.run { [self] in
             defer { createUploadJournalCleanup.createFinished() }
             let (item, error) = await Item.create(
                 basedOn: itemTemplate,
                 fields: fields,
                 contents: url,
                 request: request,
-                domain: self.domain,
-                account: ncAccount,
+                domain: domain,
+                account: dbManager.account,
                 remoteInterface: ncKit,
                 ignoredFiles: ignoredFiles,
                 progress: progress,
@@ -420,6 +454,10 @@ import OSLog
                 log: log
             )
 
+            if retryIfStopped(operation, completion: { completionHandler(itemTemplate, [], false, $0) }) {
+                removeSyncAction(actionId)
+                return
+            }
             if let fileProviderError = error as? NSFileProviderError, fileProviderError.code == .excludedFromSync {
                 removeSyncAction(actionId)
             } else {
@@ -465,13 +503,6 @@ import OSLog
         let identifier = item.itemIdentifier
         logger.debug("Received request to modify item.", [.item: item.itemIdentifier])
 
-        guard let ncAccount else {
-            logger.debug("Not modifying item because account not set up yet.", [.item: identifier])
-            insertErrorAction(actionId)
-            completionHandler(item, [], false, NSFileProviderError(.notAuthenticated))
-            return Progress()
-        }
-
         guard let ignoredFiles else {
             logger.debug("Not modifying item because ignore list not set up yet.", [.item: identifier])
             insertErrorAction(actionId)
@@ -479,27 +510,33 @@ import OSLog
             return Progress()
         }
 
-        guard let dbManager else {
-            logger.debug("Not modifying item because the database is unavailable.")
+        let progress = Progress()
+        let (dbManager, operation): (FilesDatabaseManager, SyncOperations.Operation)
+        do {
+            (dbManager, operation) = try beginSyncOperation(resumeWrite: { progress.resume() })
+        } catch {
+            logger.debug("Not modifying item because the account is unavailable.", [.item: identifier])
             insertErrorAction(actionId)
-            completionHandler(item, [], false, NSFileProviderError(.cannotSynchronize))
+            completionHandler(item, [], false, error)
             return Progress()
         }
 
-        let progress = Progress()
-
-        Task {
+        operation.run { [self] in
             let existingItem: Item
             do {
                 existingItem = try await Item.lookupItemAndFindParentIdentifier(
                     identifier: identifier,
-                    account: ncAccount,
+                    account: dbManager.account,
                     remoteInterface: ncKit,
                     dbManager: dbManager,
-                    lookupRetryError: Self.itemLookupRetryErrorForMutations,
+                    lookupRetryError: Item.itemLookupRetryErrorForMutations,
                     log: log
                 )
             } catch {
+                if retryIfStopped(operation, completion: { completionHandler(item, [], false, $0) }) {
+                    removeSyncAction(actionId)
+                    return
+                }
                 logger.error("Could not look up the item for modification.", [.item: identifier, .error: error])
                 insertErrorAction(actionId)
                 completionHandler(item, [], false, error)
@@ -520,6 +557,10 @@ import OSLog
                 appProxy: app
             )
 
+            if retryIfStopped(operation, completion: { completionHandler(item, [], false, $0) }) {
+                removeSyncAction(actionId)
+                return
+            }
             completeSyncAction(actionId, error: error)
 
             let stillPendingFields = Self.pendingConflictCopyLocationFields(
@@ -593,13 +634,6 @@ import OSLog
 
         logger.debug("Received request to delete item.", [.item: identifier])
 
-        guard let ncAccount else {
-            logger.debug("Not deleting item because account is not set up yet.", [.item: identifier])
-            insertErrorAction(actionId)
-            completionHandler(NSFileProviderError(.notAuthenticated))
-            return Progress()
-        }
-
         guard let ignoredFiles else {
             logger.debug("Not deleting item because ignore list not received.", [.item: identifier])
             insertErrorAction(actionId)
@@ -607,26 +641,33 @@ import OSLog
             return Progress()
         }
 
-        guard let dbManager else {
-            logger.debug("Not deleting item because database unavailable.", [.item: identifier])
+        let (dbManager, operation): (FilesDatabaseManager, SyncOperations.Operation)
+        do {
+            (dbManager, operation) = try beginSyncOperation()
+        } catch {
+            logger.debug("Not deleting item because the account is unavailable.", [.item: identifier])
             insertErrorAction(actionId)
-            completionHandler(NSFileProviderError(.cannotSynchronize))
+            completionHandler(error)
             return Progress()
         }
 
         let progress = Progress(totalUnitCount: 1)
-        Task {
+        operation.run { [self] in
             let item: Item
             do {
                 item = try await Item.lookupItemAndFindParentIdentifier(
                     identifier: identifier,
-                    account: ncAccount,
+                    account: dbManager.account,
                     remoteInterface: ncKit,
                     dbManager: dbManager,
-                    lookupRetryError: Self.itemLookupRetryErrorForMutations,
+                    lookupRetryError: Item.itemLookupRetryErrorForMutations,
                     log: log
                 )
             } catch {
+                if retryIfStopped(operation, completion: completionHandler) {
+                    removeSyncAction(actionId)
+                    return
+                }
                 logger.error("Could not look up the item for deletion.", [.item: identifier, .error: error])
                 insertErrorAction(actionId)
                 completionHandler(error)
@@ -636,6 +677,10 @@ import OSLog
             logger.debug("Found item for identifier.", [.item: identifier, .name: item.filename])
             let error = await item.delete(domain: domain, ignoredFiles: ignoredFiles, dbManager: dbManager)
 
+            if retryIfStopped(operation, completion: completionHandler) {
+                removeSyncAction(actionId)
+                return
+            }
             if error != nil {
                 insertErrorAction(actionId)
                 signalEnumerator(completionHandler: { _ in })
@@ -661,19 +706,11 @@ import OSLog
             throw NSFileProviderError(.serverUnreachable)
         }
 
-        guard let ncAccount else {
-            logger.debug("Not providing enumerator for item because account is not set up yet.", [.item: containerItemIdentifier])
-            throw NSFileProviderError(.notAuthenticated)
-        }
-
-        guard let dbManager else {
-            logger.debug("Not providing enumerator for item because database is unavailable.", [.item: containerItemIdentifier])
-            throw NSFileProviderError(.cannotSynchronize)
-        }
+        let (dbManager, operation) = try beginSyncOperation()
+        defer { operation.finish() }
 
         return try Enumerator(
             enumeratedItemIdentifier: containerItemIdentifier,
-            account: ncAccount,
             remoteInterface: ncKit,
             dbManager: dbManager,
             domain: domain,
@@ -682,35 +719,77 @@ import OSLog
     }
 
     public func materializedItemsDidChange(completionHandler: @escaping () -> Void) {
-        guard let ncAccount else {
-            logger.debug("Not purging stale local file metadatas because account not set up.")
+        refreshMaterializedItems(onlyIfPending: false, completionHandler: completionHandler)
+    }
+
+    private func refreshDeferredMaterializedItems() {
+        refreshMaterializedItems(onlyIfPending: true, completionHandler: {})
+    }
+
+    private func refreshMaterializedItems(onlyIfPending: Bool, completionHandler: @escaping () -> Void) {
+        guard enumerateMaterializedItems != nil || manager != nil else {
+            logger.debug("Could not get materialized items enumerator.")
             completionHandler()
             return
         }
-
-        guard let dbManager else {
-            logger.debug("Not purging stale local file metadatas because database is not available.")
+        let work = setupLock.withLock { () -> (FilesDatabaseManager, SyncOperations.Operation)? in
+            let refreshWasStopped = materializedItemsRefresh?.isStopped == true
+            guard !onlyIfPending || materializedItemsRefreshPending || refreshWasStopped else { return nil }
+            guard materializedItemsRefresh == nil || refreshWasStopped,
+                  let dbManager = publishedDatabaseManager,
+                  let operation = dbManager.syncOperations.begin()
+            else {
+                // One fresh snapshot covers all callbacks deferred during setup or an earlier snapshot.
+                materializedItemsRefreshPending = true
+                return nil
+            }
+            materializedItemsRefresh = operation
+            materializedItemsRefreshPending = false
+            return (dbManager, operation)
+        }
+        guard let (dbManager, operation) = work else {
             completionHandler()
             return
         }
-
-        guard let manager else {
-            logger.debug("Could not get file provider manager.")
-            completionHandler()
-            return
-        }
-
-        let materialisedEnumerator = manager.enumeratorForMaterializedItems()
-        let materialisedObserver = MaterializedEnumerationObserver(account: ncAccount, dbManager: dbManager, log: log) { [weak self] materialized, evicted in
+        let observer = MaterializedEnumerationObserver(
+            account: dbManager.account,
+            dbManager: dbManager,
+            log: log
+        ) { [weak self] materialized, evicted in
             // Ordinary fetches update the database before this enumeration runs (#10085).
             // A fetch that preserves pending upload recovery waits for this confirmation.
             let changed = materialized.union(evicted)
-            if let self, !changed.isEmpty {
-                refreshRemoveDownloadVisibility(forAncestorsOfFileOcIds: Set(changed.map(\.rawValue)), domain: domain.identifier, manager: manager, dbManager: dbManager, logger: logger)
+            if let self {
+                if !operation.isStopped, let manager, !changed.isEmpty {
+                    refreshRemoveDownloadVisibility(
+                        forAncestorsOfFileOcIds: Set(changed.map(\.rawValue)),
+                        domain: domain.identifier,
+                        manager: manager,
+                        dbManager: dbManager,
+                        logger: logger
+                    )
+                }
+                setupLock.withLock {
+                    if materializedItemsRefresh === operation {
+                        materializedItemsRefresh = nil
+                        if operation.isStopped {
+                            materializedItemsRefreshPending = true
+                        }
+                    }
+                }
             }
+            operation.finish()
             completionHandler()
+            self?.refreshDeferredMaterializedItems()
         }
-        materialisedObserver.enumerateItems(using: materialisedEnumerator)
+        observer.syncOperation = operation
+        let startingPage = NSFileProviderPage(NSFileProviderPage.initialPageSortedByName as Data)
+
+        if let enumerateMaterializedItems {
+            enumerateMaterializedItems(observer, startingPage)
+        } else {
+            manager?.enumeratorForMaterializedItems().enumerateItems(for: observer, startingAt: startingPage)
+        }
     }
 
     // MARK: - Helper functions
@@ -730,13 +809,15 @@ import OSLog
             return
         }
 
-        assert(ncAccount != nil)
+        guard dbManager != nil else { return }
 
         manager.signalErrorResolved(NSFileProviderError(.notAuthenticated)) { error in
             if error != nil {
                 self.logger.error("Cannot resolve .notAuthenticated error.", [.error: error?.localizedDescription])
             }
         }
+
+        signalFileProviderToRetryUnreachableRequests()
 
         logger.debug("Signalling enumerators.")
         notifyChange()
@@ -757,6 +838,16 @@ import OSLog
         refreshFrameworkCacheIfExtensionVersionChanged()
     }
 
+    private func signalFileProviderToRetryUnreachableRequests() {
+        // Unpausing sync will release these requests if sync is paused.
+        guard !blockSync, let manager else { return }
+        manager.signalErrorResolved(NSFileProviderError(.serverUnreachable)) { error in
+            if let error {
+                self.logger.error("Could not tell File Provider to retry requests held during account setup.", [.error: error])
+            }
+        }
+    }
+
     ///
     /// On the first launch after the extension bundle's `CFBundleShortVersionString` changes, walk every non-deleted item in the database and call `NSFileProviderManager.requestModification(of: [.lastUsedDate], forItemWithIdentifier:)` for each.
     ///
@@ -775,12 +866,12 @@ import OSLog
         }
 
         guard let dbManager else {
-            logger.error("Cannot refresh framework cache because the database manager is not available.")
+            logger.error("Cannot refresh framework cache because the account is not set up.")
             return
         }
 
-        guard let ncAccount else {
-            logger.error("Cannot refresh framework cache because the account is not set up.")
+        guard !dbManager.wasInvalidatedByDAVAccountChange else {
+            logger.error("Cannot refresh framework cache because the database manager is not available.")
             return
         }
 
@@ -799,7 +890,7 @@ import OSLog
         }
 
         let items = dbManager
-            .itemMetadatas(account: ncAccount.ncKitAccount)
+            .itemMetadatas(account: dbManager.account.ncKitAccount)
             .filter { metadata in
                 !metadata.deleted
                     && metadata.ocId != NSFileProviderItemIdentifier.rootContainer.rawValue
@@ -833,17 +924,13 @@ import OSLog
             // paths (item(for:), explicit enumeration) once Finder touches them, because the
             // `metadataVersion` comparison still detects the mismatch on those paths.
             config.lastSeenExtensionVersion = currentVersion
-            logger.info("Framework cache refresh completed after extension version bump.", [.account: ncAccount])
+            logger.info("Framework cache refresh completed after extension version bump.", [.account: dbManager.account])
         }
     }
 
     ///
-    /// Concurrent invocations of this method are serialized: at most one `performSetup(…)` runs
-    /// at a time. Duplicate invocations — by value equality on ``Account`` — received while a
-    /// setup is already in flight (tracked via ``pendingAccount``) or already completed (tracked
-    /// via ``ncAccount``) are dropped silently. This prevents concurrent XPC callers from each
-    /// opening their own NextcloudKit session and spinning up their own `FilesDatabaseManager`
-    /// (and hence their own database) for the same credentials.
+    /// New configurations supersede older ones. A setup that times out waiting for writes keeps
+    /// admission closed and continues the handoff after the writes finish.
     ///
     /// - Parameters:
     ///     - completionHandler: An optional completion handler which will be provided an error, if any occurred. Omitting this completion handler is fine, but you won't get notified of errors.
@@ -853,7 +940,7 @@ import OSLog
         userId: String,
         serverUrl: String,
         password: String,
-        userAgent: String = "Nextcloud-macOS/FileProviderExt",
+        userAgent: String = FileProviderExtension.defaultUserAgent,
         completionHandler: (@Sendable (NSError?) -> Void)? = nil
     ) {
         let account = Account(user: user, id: userId, serverUrl: serverUrl, password: password)
@@ -884,76 +971,137 @@ import OSLog
             return
         }
 
+        enqueueAccountSetup(account, userAgent: userAgent, completionHandler: completionHandler)
+    }
+
+    func retryStoredAccount(completionHandler: @escaping @Sendable (NSError?) -> Void) {
+        enqueueAccountSetup(nil, userAgent: Self.defaultUserAgent, completionHandler: completionHandler)
+    }
+
+    private func enqueueAccountSetup(
+        _ configuredAccount: Account?,
+        userAgent: String,
+        completionHandler: (@Sendable (NSError?) -> Void)?
+    ) {
         setupLock.lock()
 
-        if account == ncAccount || account == pendingAccount {
+        guard let account = configuredAccount ?? pendingAccount?.account ?? storedAccountForAuthenticationWhileLocked() else {
             setupLock.unlock()
-            logger.info("Cancelling domain account setup because of receiving the same account information repeatedly.")
-            completionHandler?(nil)
+            logger.error("Cannot authenticate because account information is missing.", [.domain: domain.identifier.rawValue])
+            completionHandler?(NSError(.missingAccountInformation))
             return
         }
 
-        pendingAccount = account
+        let accountIsAlreadySetUp = pendingAccount == nil
+            && account == publishedDatabaseManager?.account
+            && publishedDatabaseManager?.syncOperations.isAcceptingWork == true
+        if accountIsAlreadySetUp || account == pendingAccount?.account {
+            setupLock.unlock()
+            logger.info("Cancelling domain account setup because of receiving the same account information repeatedly.")
+            completionHandler?(accountIsAlreadySetUp ? nil : NSError(.connection))
+            return
+        }
+
+        let requestID = UUID()
+        pendingAccount = (account, requestID)
         let previous = setupChain
         let generation = setupGeneration
 
-        let next = Task { [weak self] in
-            _ = await previous.value
-
-            guard let self else {
+        let next = Task<Void, Never> { [weak self] in
+            await previous.value
+            guard let self, !Task.isCancelled else {
+                completionHandler?(NSError(.missingAccountInformation))
                 return
             }
 
-            await performSetup(account: account, generation: generation, userAgent: userAgent) { error in
-                self.clearPendingAccount(matching: account, generation: generation)
-                completionHandler?(error)
+            let reply = OSAllocatedUnfairLock(initialState: completionHandler)
+            let complete: @Sendable (NSError?) -> Void = { error in
+                let callback = reply.withLock { callback in
+                    defer { callback = nil }
+                    return callback
+                }
+                callback?(error)
             }
+            let onDrainTimeout: (@Sendable () -> Void)? = if completionHandler != nil {
+                { complete(NSError(.connection)) }
+            } else {
+                nil
+            }
+            let result = await performSetup(
+                account: account,
+                generation: generation,
+                requestID: requestID,
+                userAgent: userAgent,
+                onDrainTimeout: onDrainTimeout
+            )
+            setupLock.withLock {
+                if pendingAccount?.id == requestID {
+                    pendingAccount = nil
+                }
+            }
+            complete(result)
         }
 
         setupChain = next
         setupLock.unlock()
-    }
-
-    /// Allow another setup for this account before notifying the caller of the result.
-    private func clearPendingAccount(matching account: Account, generation: Int) {
-        setupLock.withLock {
-            if generation == setupGeneration, pendingAccount == account {
-                pendingAccount = nil
-            }
-        }
+        previous.cancel()
     }
 
     /// Load the credentials for the last account whose database setup succeeded.
     func storedAccountForAuthentication() -> Account? {
-        setupLock.withLock {
-            guard let identity = config.configuredDAVAccountIdentity,
-                  let password = keychain.getPassword(for: identity.username)
-            else { return nil }
+        setupLock.withLock { storedAccountForAuthenticationWhileLocked() }
+    }
 
-            return Account(davAccountIdentity: identity, password: password)
+    private func storedAccountForAuthenticationWhileLocked() -> Account? {
+        guard let identity = config.configuredDAVAccountIdentity,
+              !identity.username.isEmpty,
+              !identity.serverBaseURL.isEmpty,
+              !identity.backendUserID.isEmpty,
+              let password = keychain.getPassword(for: identity.username),
+              !password.isEmpty
+        else { return nil }
+
+        return Account(davAccountIdentity: identity, password: password)
+    }
+
+    /// Store and publish the authenticated database manager, unless a newer setup superseded it.
+    func publishAccount(
+        _ databaseManager: FilesDatabaseManager,
+        generation: Int,
+        userAgent: String,
+        requestID: UUID? = nil
+    ) -> FileProviderErrorCode? {
+        setupLock.withLock {
+            guard generation == setupGeneration,
+                  requestID == nil || pendingAccount?.id == requestID
+            else { return .missingAccountInformation }
+
+            return publishAccountWhileLocked(databaseManager, userAgent: userAgent)
         }
     }
 
-    /// Store and publish the authenticated account, unless ``removeAccount()`` superseded its setup.
-    func publishAccount(_ account: Account, generation: Int, userAgent: String) -> FileProviderErrorCode? {
-        setupLock.lock()
-        defer { setupLock.unlock() }
-
-        guard generation == setupGeneration else {
-            logger.info("Not publishing the authenticated account because it was removed meanwhile.")
-            return .missingAccountInformation
-        }
-
+    private func publishAccountWhileLocked(_ databaseManager: FilesDatabaseManager, userAgent: String) -> FileProviderErrorCode? {
+        let account = databaseManager.account
         guard keychain.savePassword(account.password, for: account.username) else {
             return .credentialStorageUnavailable
         }
-
         config.recordAccountAfterDatabaseSetup(account)
-        createUploadJournalCleanup.setDatabase(nil)
         ncKit.appendSession(account: account, userAgent: userAgent)
-        ncAccount = account
-
+        publishedDatabaseManager = databaseManager
+        createUploadJournalCleanup.setDatabase(databaseManager)
         return nil
+    }
+
+    func publishDatabaseManager(_ databaseManager: FilesDatabaseManager, generation: Int) -> Bool {
+        let published = setupLock.withLock {
+            guard generation == setupGeneration else { return false }
+            publishedDatabaseManager = databaseManager
+            return true
+        }
+        if published {
+            refreshDeferredMaterializedItems()
+        }
+        return published
     }
 
     ///
@@ -962,16 +1110,111 @@ import OSLog
     /// - Returns: `true` if no password of the domain is left in the keychain.
     ///
     @discardableResult
-    func removeAccount() -> Bool {
+    func removeAccount(drainSyncOperations: Bool = true) -> Bool {
         setupLock.lock()
         defer { setupLock.unlock() }
 
         setupGeneration += 1
         pendingAccount = nil
-        ncAccount = nil
+        setupChain.cancel()
+        config.accountForSetupRetry = nil
+        if drainSyncOperations {
+            if let previousManager = publishedDatabaseManager {
+                previousManager.syncOperations.stopAcceptingWork()
+                signedOutDatabaseManager = previousManager
+                Task {
+                    previousManager.syncOperations.cancelReadsAndResumeWrites()
+                }
+            }
+        } else {
+            (publishedDatabaseManager ?? signedOutDatabaseManager)?.invalidateForDAVAccountChange()
+            signedOutDatabaseManager = nil
+        }
+        publishedDatabaseManager = nil
         createUploadJournalCleanup.setDatabase(nil)
 
         return keychain.deletePassword()
+    }
+
+    /// Keep the current session available while checking replacement credentials.
+    private func authenticateDAVAccount(
+        _ account: Account,
+        userAgent: String
+    ) async -> AuthenticationAttemptResultState? {
+        let sessionKey = makeDAVValidationSession(ncKit, account, userAgent)
+        defer { ncKit.removeDAVValidationSession(sessionKey) }
+
+        let options = NKRequestOptions(checkInterceptor: false)
+        var retryDelays = authenticationRetryDelays.makeIterator()
+        while !Task.isCancelled {
+            let result = await NetworkOperationCancellation(log: log).run(progress: Progress()) { [ncKit] cancellation in
+                await ncKit.validateDAVCredentials(
+                    account: account,
+                    sessionKey: sessionKey,
+                    options: options,
+                    taskHandler: cancellation.register(task:)
+                )
+            }
+            guard !Task.isCancelled else { return nil }
+            guard result == .connectionError,
+                  let delay = retryDelays.next()
+            else { return result }
+
+            logger.info("Retrying the connection check after a delay.")
+            try? await Task.sleep(nanoseconds: delay)
+        }
+        return nil
+    }
+
+    private func resumeDAVAccount(_ previousManager: FilesDatabaseManager, generation: Int, requestID: UUID) {
+        let resumed = setupLock.withLock {
+            guard generation == setupGeneration,
+                  pendingAccount?.id == requestID,
+                  publishedDatabaseManager === previousManager,
+                  previousManager.isForCurrentDAVAccount()
+            else { return false }
+            return previousManager.syncOperations.resumeAcceptingWork()
+        }
+        if resumed {
+            signalFileProviderToRetryUnreachableRequests()
+            refreshDeferredMaterializedItems()
+        }
+    }
+
+    private func replaceDAVAccount(
+        _ account: Account,
+        previousManager: FilesDatabaseManager,
+        generation: Int,
+        requestID: UUID,
+        userAgent: String
+    ) throws -> FilesDatabaseManager? {
+        try setupLock.withLock {
+            guard generation == setupGeneration,
+                  pendingAccount?.id == requestID,
+                  (publishedDatabaseManager ?? signedOutDatabaseManager) === previousManager
+            else { return nil }
+
+            let previousAccount = previousManager.account
+            let manager = try previousManager.replacingDAVAccount(with: account)
+            if let publicationError = publishAccountWhileLocked(manager, userAgent: userAgent) {
+                if manager === previousManager {
+                    _ = previousManager.refreshCredentialsIfSameDAVAccount(previousAccount)
+                } else {
+                    previousManager.invalidateForDAVAccountChange()
+                    publishedDatabaseManager = nil
+                    signedOutDatabaseManager = nil
+                    createUploadJournalCleanup.setDatabase(nil)
+                }
+                throw NSError(publicationError)
+            }
+            if manager === previousManager {
+                _ = manager.syncOperations.resumeAcceptingWork()
+            } else {
+                previousManager.invalidateForDAVAccountChange()
+            }
+            signedOutDatabaseManager = nil
+            return manager
+        }
     }
 
     ///
@@ -983,81 +1226,109 @@ import OSLog
     private func performSetup(
         account: Account,
         generation: Int,
+        requestID: UUID,
         userAgent: String,
-        completionHandler: (@Sendable (NSError?) -> Void)?
-    ) async {
-        guard setupLock.withLock({ generation == setupGeneration }) else {
-            logger.info("Cancelling domain account setup because the account was removed meanwhile.")
-            completionHandler?(NSError(.missingAccountInformation))
-            return
+        onDrainTimeout: (@Sendable () -> Void)?
+    ) async -> NSError? {
+        let (activeManager, previousDatabaseManager) = setupLock.withLock {
+            (publishedDatabaseManager, publishedDatabaseManager ?? signedOutDatabaseManager)
+        }
+        guard !Task.isCancelled else { return NSError(.missingAccountInformation) }
+
+        guard let authentication = await authenticateDAVAccount(account, userAgent: userAgent) else {
+            return NSError(.missingAccountInformation)
         }
 
-        let sessionKey = makeDAVValidationSession(ncKit, account, userAgent)
-        defer { ncKit.removeDAVValidationSession(sessionKey) }
-
-        var authAttemptState = AuthenticationAttemptResultState.connectionError // default
-
-        // Retry a few times if we have a connection issue
-        let options = NKRequestOptions(checkInterceptor: false)
-
-        for authTimeout in AuthenticationTimeouts {
-            authAttemptState = await ncKit.tryAuthenticationAttempt(
-                account: account,
-                sessionKey: sessionKey,
-                options: options
-            )
-
-            guard authAttemptState == .connectionError else {
-                break
-            }
-
-            logger.info("Authentication try timed out. Trying again soon.")
-            try? await Task.sleep(nanoseconds: authTimeout)
-        }
-
-        switch authAttemptState {
+        let authenticationError: NSError?
+        switch authentication {
             case .authenticationError:
                 logger.error("Authentication failed due to bad credentials.")
-                completionHandler?(NSError(.invalidCredentials))
-                return
+                authenticationError = NSError(.invalidCredentials)
             case .connectionError:
-                // Despite multiple connection attempts we are still getting connection issues.
-                // Connection error should be provided
                 logger.error("Authentication failed due to a connection error.")
-                completionHandler?(NSError(.connection))
-                return
+                authenticationError = NSError(.connection)
             case .success:
                 logger.info("Successfully authenticated.")
+                authenticationError = nil
         }
-
-        guard setupLock.withLock({ generation == setupGeneration }) else {
-            logger.info("Cancelling domain account setup because the account was removed meanwhile.")
-            completionHandler?(NSError(.missingAccountInformation))
-            return
-        }
-
-        // Opening the database may import or migrate it, so it happens off the main actor.
-        let databaseManager: FilesDatabaseManager
-
-        do {
-            databaseManager = try FilesDatabaseManager(
-                account: account,
-                databaseDirectory: databaseDirectory,
-                fileProviderDomainIdentifier: domain.identifier,
-                log: log
-            )
-        } catch {
-            // Without its database the domain stays unavailable; every request keeps failing until a later setup succeeds.
-            logger.fault("Could not open the metadata database. The domain is not set up.", [.error: error])
-            completionHandler?(NSError(.databaseUnavailable))
-            return
-        }
-
-        await MainActor.run {
-            if let error = publishAccount(account, generation: generation, userAgent: userAgent) {
-                completionHandler?(NSError(error))
-                return
+        if let authenticationError {
+            if let activeManager {
+                resumeDAVAccount(activeManager, generation: generation, requestID: requestID)
             }
+            return authenticationError
+        }
+
+        let databaseManager: FilesDatabaseManager
+        if let previousDatabaseManager {
+            let operations = previousDatabaseManager.syncOperations
+            let canDrain = setupLock.withLock {
+                guard generation == setupGeneration, pendingAccount?.id == requestID else { return false }
+                operations.stopAcceptingWork()
+                return true
+            }
+            guard canDrain else { return NSError(.missingAccountInformation) }
+
+            let deadline = ContinuousClock.now + accountSwitchDrainTimeout
+            let timer = Task<Void, Never> {
+                try? await ContinuousClock().sleep(until: deadline)
+                guard !Task.isCancelled else { return }
+                logger.info("Account setup reached the upload drain deadline.")
+                operations.cancelUploads()
+                onDrainTimeout?()
+            }
+            let drained = await operations.waitForWrites()
+            timer.cancel()
+            await timer.value
+            guard drained else { return NSError(.missingAccountInformation) }
+
+            do {
+                guard let replacement = try replaceDAVAccount(
+                    account,
+                    previousManager: previousDatabaseManager,
+                    generation: generation,
+                    requestID: requestID,
+                    userAgent: userAgent
+                ) else {
+                    return NSError(.missingAccountInformation)
+                }
+                databaseManager = replacement
+            } catch {
+                resumeDAVAccount(previousDatabaseManager, generation: generation, requestID: requestID)
+                if (error as NSError) == NSError(.credentialStorageUnavailable) {
+                    return NSError(.credentialStorageUnavailable)
+                }
+                logger.fault("Could not update the metadata database for the incoming account.", [.error: error])
+                return NSError(.databaseUnavailable)
+            }
+        } else {
+            // Cold setup can import Realm or recover a corrupt database.
+            guard !Task.isCancelled else { return NSError(.missingAccountInformation) }
+            do {
+                databaseManager = try FilesDatabaseManager(
+                    account: account,
+                    databaseDirectory: databaseDirectory,
+                    fileProviderDomainIdentifier: domain.identifier,
+                    log: log,
+                    pendingMaterializations: pendingMaterializations
+                )
+            } catch {
+                logger.fault("Could not open the metadata database for the incoming account.", [.error: error])
+                return NSError(.databaseUnavailable)
+            }
+        }
+
+        return await MainActor.run {
+            if previousDatabaseManager == nil {
+                if let error = publishAccount(databaseManager, generation: generation, userAgent: userAgent, requestID: requestID) {
+                    return NSError(error)
+                }
+            } else {
+                let published = setupLock.withLock {
+                    generation == setupGeneration && publishedDatabaseManager === databaseManager
+                }
+                guard published else { return NSError(.missingAccountInformation) }
+            }
+            refreshDeferredMaterializedItems()
 
             // TODO: Initial file creation does not persist item metadata until the upload succeeds.
             // If the extension restarts while that upload is still in progress, startup cleanup
@@ -1067,34 +1338,27 @@ import OSLog
                 dbManager: databaseManager,
                 logger: logger
             )
-            dbManager = databaseManager
-            setupLock.withLock {
-                if generation == setupGeneration {
-                    createUploadJournalCleanup.setDatabase(databaseManager)
-                }
-            }
-
             ncKit.setup(groupIdentifier: Bundle.main.bundleIdentifier)
             signalAccountReady()
-            completionHandler?(nil)
             signalEnumeratorAfterAccountSetup()
             createUploadJournalCleanup.schedule()
+            return nil
         }
     }
 
     ///
-    /// The domain account, waiting up to `timeoutNanoseconds` for setup to publish it.
+    /// Wait up to `timeoutNanoseconds` for setup to publish the domain's database manager.
     ///
-    /// - Throws: `NSFileProviderError(.notAuthenticated)` when no account arrives within
+    /// - Throws: `NSFileProviderError(.notAuthenticated)` when setup publishes no manager within
     ///   `timeoutNanoseconds`, or `CancellationError` when the waiting task is cancelled.
     ///
-    func awaitAccount(
+    func awaitDatabaseManager(
         timeoutNanoseconds: UInt64 = 10_000_000_000,
         onWaiting: @Sendable () -> Void = {}
-    ) async throws -> Account {
+    ) async throws -> FilesDatabaseManager {
         try Task.checkCancellation()
-        if let ncAccount {
-            return ncAccount
+        if let dbManager {
+            return dbManager
         }
 
         let token = UUID()
@@ -1107,8 +1371,8 @@ import OSLog
                 accountReadyWaiters[token] = continuation
                 accountReadyLock.unlock()
 
-                // The account may have been published between the check above and the enqueue.
-                if ncAccount != nil || Task.isCancelled {
+                // Setup may have published the manager between the check above and the enqueue.
+                if dbManager != nil || Task.isCancelled {
                     resumeAccountWaiter(token)
                     return
                 }
@@ -1128,13 +1392,13 @@ import OSLog
         }
         try Task.checkCancellation()
 
-        // Read after the resume, not at the resume site: a timeout that races an account landing a
-        // moment later should still hand back the account rather than fail the request.
-        guard let account = ncAccount else {
+        // Read after resuming so the request can use a manager that setup published
+        // just as the wait timed out.
+        guard let dbManager else {
             throw NSFileProviderError(.notAuthenticated)
         }
 
-        return account
+        return dbManager
     }
 
     ///
@@ -1148,8 +1412,7 @@ import OSLog
     }
 
     ///
-    /// Release everything parked in ``awaitAccount(timeoutNanoseconds:)`` once setup has published
-    /// ``ncAccount``.
+    /// Release the requests waiting in ``awaitDatabaseManager(timeoutNanoseconds:onWaiting:)``.
     ///
     func signalAccountReady() {
         accountReadyLock.lock()

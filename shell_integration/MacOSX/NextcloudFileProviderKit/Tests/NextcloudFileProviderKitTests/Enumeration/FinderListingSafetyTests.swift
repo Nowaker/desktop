@@ -127,7 +127,6 @@ struct FinderListingSafetyTests {
 
         let refreshed = await Enumerator.readServerUrl(
             folder.remotePath,
-            account: account,
             remoteInterface: remote,
             dbManager: manager,
             log: FileProviderLogMock()

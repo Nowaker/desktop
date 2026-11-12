@@ -86,7 +86,6 @@ extension Enumerator {
     /// - Parameter isCancelled: Returns `true` when the read should stop before saving metadata.
     static func handleDepth1ReadFileOrFolder(
         serverUrl: String,
-        account: Account,
         dbManager: FilesDatabaseManager,
         files: [NKFile],
         pageIndex: Int?,
@@ -107,8 +106,9 @@ extension Enumerator {
         readError: NKError?
     ) {
         let logger = FileProviderLogger(category: "Enumerator", log: log)
+        let accountKey = dbManager.account.ncKitAccount
 
-        logger.debug("Starting async conversion of NKFiles for serverUrl: \(serverUrl) for user: \(account.ncKitAccount)")
+        logger.debug("Starting async conversion of NKFiles for serverUrl: \(serverUrl) for user: \(accountKey)")
 
         if let pageIndex {
             // Persist off the cooperative pool: see `FilesDatabaseManager.perform(_:)`.
@@ -179,7 +179,7 @@ extension Enumerator {
             )
             let result = Result {
                 try dbManager.reconcileDepth1Read(
-                    account: account.ncKitAccount,
+                    account: accountKey,
                     serverUrl: serverUrl,
                     updatedMetadatas: files,
                     keepExistingDownloadState: true,
@@ -318,7 +318,6 @@ extension Enumerator {
         pageSettings: (page: NSFileProviderPage?, index: Int, size: Int)? = nil,
         cachedSince: Date? = nil,
         listingStart: Date? = nil,
-        account: Account,
         sourceMetadata: SendableItemMetadata? = nil,
         remoteInterface: RemoteInterface,
         dbManager: FilesDatabaseManager,
@@ -334,7 +333,9 @@ extension Enumerator {
         persistDeletions: Bool = true,
         log: any FileProviderLogging
     ) async -> RemoteReadResult {
-        guard !isCancelled() else { return RemoteReadResult(error: .cancelled) }
+        let operation = SyncOperations.Operation.current
+        let readIsCancelled: @Sendable () -> Bool = { isCancelled() || operation?.isStopped == true }
+        guard !readIsCancelled() else { return RemoteReadResult(error: .cancelled) }
         let logger = FileProviderLogger(category: "Enumerator", log: log)
 
         guard !serverUrl.contains(FilesDatabaseManager.holdingNameSeparator) else {
@@ -342,9 +343,21 @@ extension Enumerator {
             return RemoteReadResult(error: .parkedFolderPath)
         }
 
+        let account = dbManager.account
         guard account.ownsDAVReadURL(serverUrl, sourceMetadata: sourceMetadata) else {
             logger.error("Skipping DAV read outside the current account roots.", [.url: serverUrl])
             return RemoteReadResult(error: .invalidData)
+        }
+
+        let isCurrent = await dbManager.perform { $0.isForCurrentDAVAccount() }
+        guard isCurrent else { return RemoteReadResult(error: .davAccountChanged) }
+        guard !readIsCancelled() else { return RemoteReadResult(error: .cancelled) }
+
+        // The database can switch accounts while the server request or its write is in flight.
+        func resultForCurrentDAVAccount(_ result: RemoteReadResult) async -> RemoteReadResult {
+            let isCurrent = await dbManager.perform { $0.isForCurrentDAVAccount() }
+            guard !readIsCancelled() else { return RemoteReadResult(error: .cancelled) }
+            return isCurrent ? result : RemoteReadResult(error: .davAccountChanged)
         }
 
         logger.debug("Starting to read server URL.", [.url: serverUrl])
@@ -376,6 +389,7 @@ extension Enumerator {
         let readStartedAt = Date()
 
         let registeringTaskHandler: @Sendable (URLSessionTask) -> Void = { task in
+            operation?.registerReadTask(task)
             taskHandler(task)
             if let domain, let enumeratedItemIdentifier {
                 NSFileProviderManager(for: domain)?.register(
@@ -390,7 +404,7 @@ extension Enumerator {
         let storedAtListingStart = depth == .targetAndDirectChildren && pageSettings == nil
             ? await dbManager.perform { manager in manager.remotePathsStored(atOrDirectlyBelow: serverUrl).map { (time: Date(), paths: $0) } }
             : nil
-        guard !isCancelled() else {
+        guard !readIsCancelled() else {
             signposter.endInterval("PROPFIND", propfindState)
             return RemoteReadResult(error: .cancelled)
         }
@@ -413,6 +427,7 @@ extension Enumerator {
             [.url: serverUrl]
         )
 
+        guard !readIsCancelled() else { return RemoteReadResult(error: .cancelled) }
         guard error == .success else {
             logger.error("Read of URL did fail.", [.error: error, .url: serverUrl])
             // A 404 at the account's Files root means the domain could not be read. Let Finder retry.
@@ -429,7 +444,6 @@ extension Enumerator {
             return RemoteReadResult(error: error)
         }
 
-        guard !isCancelled() else { return RemoteReadResult(error: .cancelled) }
         let isFollowUpPaginatedRequest = (pageSettings?.index ?? 0) > 0
         if let expectedDirectoryOcId, !isFollowUpPaginatedRequest {
             // A path may now refer to a different item from the one the caller expects there.
@@ -459,7 +473,7 @@ extension Enumerator {
                 remoteInterface: remoteInterface,
                 taskHandler: registeringTaskHandler
             )
-            guard !isCancelled() else { return RemoteReadResult(error: .cancelled) }
+            guard !readIsCancelled() else { return RemoteReadResult(error: .cancelled) }
             guard error == .success else { return RemoteReadResult(error: error) }
             guard let target, target.directory, target.ocId == expectedDirectoryOcId else {
                 return RemoteReadResult(error: .invalidData)
@@ -478,9 +492,9 @@ extension Enumerator {
                 let (metadata, changes) = try await dbManager.reconcileItemMetadataFromRemoteRead(
                     received,
                     readStartedAt: readStartedAt,
-                    isCancelled: isCancelled
+                    isCancelled: readIsCancelled
                 )
-                return RemoteReadResult(metadatas: [metadata], changes: changes, nextPage: nextPage)
+                return await resultForCurrentDAVAccount(RemoteReadResult(metadatas: [metadata], changes: changes, nextPage: nextPage))
             } catch is CancellationError {
                 return RemoteReadResult(error: .cancelled)
             } catch let error as NKError {
@@ -510,7 +524,7 @@ extension Enumerator {
             remoteInterface: remoteInterface,
             dbManager: dbManager,
             taskHandler: registeringTaskHandler,
-            isCancelled: isCancelled,
+            isCancelled: readIsCancelled,
             width: storedParentChecks,
             logger: logger
         ) else {
@@ -520,14 +534,13 @@ extension Enumerator {
 
         if depth == .target {
             if let storedMetadata = mounts.kept[receivedFile.ocId] {
-                return RemoteReadResult(metadatas: [storedMetadata], changes: ChangeSet(), nextPage: nextPage)
+                return await resultForCurrentDAVAccount(RemoteReadResult(metadatas: [storedMetadata], changes: ChangeSet(), nextPage: nextPage))
             }
 
             return await finishTargetRead(receivedFile.toItemMetadata())
         } else if depth == .targetAndDirectChildren {
             let depth1Read = await handleDepth1ReadFileOrFolder(
                 serverUrl: serverUrl,
-                account: account,
                 dbManager: dbManager,
                 files: files,
                 pageIndex: pageSettings?.index,
@@ -540,18 +553,18 @@ extension Enumerator {
                 readStartedAt: readStartedAt,
                 expectedDirectoryOcId: expectedDirectoryOcId,
                 persistDeletions: persistDeletions,
-                isCancelled: isCancelled,
+                isCancelled: readIsCancelled,
                 log: logger.log
             )
 
-            return RemoteReadResult(
+            return await resultForCurrentDAVAccount(RemoteReadResult(
                 metadatas: depth1Read.metadatas,
                 changes: depth1Read.changes,
                 nextPage: nextPage,
                 error: depth1Read.readError,
                 entriesListed: pageSettings == nil ? nil : enumeratedFiles.count,
                 listedRemoteState: listsTarget ? enumeratedFiles.first.map { FilesDatabaseManager.scanRemoteState(of: $0.toItemMetadata()) } : nil
-            )
+            ))
         } else if let pageIndex = pageSettings?.index {
             let (metadatas, error) = handlePagedReadResults(
                 files: files,
@@ -560,10 +573,10 @@ extension Enumerator {
                 listingStart: listingStart,
                 dbManager: dbManager,
                 readStartedAt: readStartedAt,
-                isCancelled: isCancelled,
+                isCancelled: readIsCancelled,
                 log: log
             )
-            return RemoteReadResult(metadatas: metadatas, nextPage: nextPage, error: error)
+            return await resultForCurrentDAVAccount(RemoteReadResult(metadatas: metadatas, nextPage: nextPage, error: error))
         } else {
             // Infinite depth unpaged reads are a bad idea
             logger.error("Infinite depth read requested.")

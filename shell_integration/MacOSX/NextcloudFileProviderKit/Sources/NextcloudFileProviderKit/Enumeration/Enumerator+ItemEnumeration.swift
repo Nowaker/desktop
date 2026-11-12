@@ -94,15 +94,22 @@ extension Enumerator {
         }
         // A request already handed to a replacement enumerator can still be delivered without marking it.
         let wasInvalidated = invalidation.isSet
+        let operation = SyncOperations.Operation.current
         let isCancelled: @Sendable () -> Bool = { [invalidation, itemEnumerationGeneration] in
             Task.isCancelled
+                || operation?.isStopped == true
                 || (!wasInvalidated && invalidation.isSet)
                 || itemEnumerationGeneration.withLock { $0 != generation }
         }
         let expectedParentIdentifier = enumeratedItemMetadata?.directory == false ? nil : enumeratedItemIdentifier
         let conflictCopyListingStartedAt = cursor.conflictCopyListingStartedAt ?? cursor.startedAt ?? Date()
         if let afterCopy = cursor.conflictCopiesAfter {
-            Task {
+            runEnumerationTask { [self] in
+                if let error = enumerationErrorIfStopped(staleAccountError: .cannotSynchronize) {
+                    observer.finishEnumeratingWithError(error)
+                    return
+                }
+
                 _ = await enumerateLocalConflictCopies(
                     for: observer,
                     after: afterCopy,
@@ -113,7 +120,12 @@ extension Enumerator {
             }
             return
         }
-        Task {
+        runEnumerationTask { [self, serverUrl] in
+            if let error = enumerationErrorIfStopped(staleAccountError: .cannotSynchronize) {
+                observer.finishEnumeratingWithError(error)
+                return
+            }
+
             // Bound the synchronous page work (cursor decode + capabilities + network + convert +
             // persist) for a trace, and record its wall-clock for the JSONL fallback. The `defer` ends
             // the interval on every exit — including the error returns below — so no interval dangles.
@@ -123,7 +135,7 @@ extension Enumerator {
             let pageWorkState = signposter.beginInterval(
                 "EnumeratePageWork",
                 id: signposter.makeSignpostID(),
-                "serverUrl=\(self.serverUrl, privacy: .public)"
+                "serverUrl=\(serverUrl, privacy: .public)"
             )
             defer { signposter.endInterval("EnumeratePageWork", pageWorkState) }
             let pageWorkClock = ContinuousClock()
@@ -165,7 +177,6 @@ extension Enumerator {
                     pageSettings: pageSettings,
                     cachedSince: cachedSince,
                     listingStart: listingStart,
-                    account: account,
                     sourceMetadata: enumeratedItemMetadata,
                     remoteInterface: remoteInterface,
                     dbManager: dbManager,
@@ -186,6 +197,10 @@ extension Enumerator {
                 readResult = await readPage(cachedSince: nil)
             }
 
+            if let error = enumerationErrorIfStopped(staleAccountError: .cannotSynchronize) {
+                observer.finishEnumeratingWithError(error)
+                return
+            }
             let deferredThisPage = readResult.changes?.hasDeferredRemoteChanges == true
             let hasDeferredRemoteChanges = cursor.hasDeferredRemoteChanges || deferredThisPage
             if deferredThisPage {

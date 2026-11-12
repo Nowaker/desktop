@@ -167,7 +167,11 @@ func upload(
     chunkUploadCompleteHandler: @Sendable @escaping (_ fileChunk: RemoteFileChunk) -> Void = { _ in }
 ) async -> UploadResult {
     await NetworkOperationCancellation(log: log).run(progress: progress) { cancellation in
-        await performUpload(
+        let operation = SyncOperations.Operation.current
+        operation?.setUploadCancellation { cancellation.cancel(forAccountChange: true) }
+        defer { operation?.setUploadCancellation(nil) }
+
+        var result = await performUpload(
             fileLocatedAt: localFilePath,
             toRemotePath: remotePath,
             sourceMetadata: sourceMetadata,
@@ -184,7 +188,7 @@ func upload(
             destinationEtag: destinationEtag,
             log: log,
             requestHandler: { request in
-                cancellation.register(request: request)
+                cancellation.register(request: request, canPause: { dbManager.syncOperations.isAcceptingWork })
                 requestHandler(request)
             },
             taskHandler: { task in
@@ -195,6 +199,14 @@ func upload(
             destinationWriteStartHandler: destinationWriteStartHandler,
             chunkUploadCompleteHandler: chunkUploadCompleteHandler
         )
+        if cancellation.wasCancelledForAccountChange, result.failure?.underlyingError.isCancelledError == true {
+            result.failure = .other(NKError(error: URLError(.timedOut)))
+        }
+        // A completed guarded edit needs a version the next write can use.
+        if options.customHeader?["If-Match"] != nil || options.customHeader?["If"] != nil {
+            result.etag = etagForConditionalWrite(result.etag)
+        }
+        return result
     }
 }
 
@@ -473,7 +485,7 @@ private func performUpload(
         } else {
             uploadOptions = options
         }
-        guard !cancellation.isCancelled, !Task.isCancelled else {
+        guard !cancellation.isCancelled, !Task.isCancelled, SyncOperations.beginServerWrite() else {
             if let createAttempt {
                 restorePriorAttempt(replacing: createAttempt)
             }
@@ -560,6 +572,10 @@ private func performUpload(
                 logger: uploadLogger
             )
         }
+    }
+
+    guard SyncOperations.beginServerWrite() else {
+        return (nil, nil, nil, nil, .other(.cancelled), nil)
     }
 
     // Discard local chunks for older contents or create destinations. The lookup by the current

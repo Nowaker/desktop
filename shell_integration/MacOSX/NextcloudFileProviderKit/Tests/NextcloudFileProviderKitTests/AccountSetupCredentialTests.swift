@@ -44,17 +44,12 @@ struct AccountSetupCredentialTests {
             UserDefaults.standard.removeObject(forKey: id)
             MockHTTPURLProtocol.removeHandlers(forHost: host)
         }
-        let setupDirectory = outcome == .databaseUnavailable ? directory.appendingPathComponent("not-a-directory") : directory
-        if outcome == .databaseUnavailable {
-            try Data().write(to: setupDirectory)
-        }
-
         let remote = NextcloudKit()
         Self.installSession(in: remote, account: account, key: account.ncKitAccount)
         let provider = FileProviderExtension(
             domain: domain,
             ncKit: remote,
-            databaseDirectory: setupDirectory,
+            databaseDirectory: directory,
             makeDAVValidationSession: { remote, account, _ in
                 let key = UUID().uuidString
                 Self.installSession(in: remote, account: account, key: key)
@@ -68,8 +63,14 @@ struct AccountSetupCredentialTests {
             fileProviderDomainIdentifier: domain.identifier,
             log: FileProviderLogMock()
         )
-        provider.dbManager = database
-        try #require(provider.publishAccount(account, generation: provider.setupGeneration, userAgent: "FileProvider-test") == nil)
+        try #require(provider.publishAccount(database, generation: provider.setupGeneration, userAgent: "FileProvider-test") == nil)
+        if outcome == .databaseUnavailable {
+            var uploadingItem = DatabaseTestSuites.makeFile(ocId: "active-upload", fileName: "Uploading.txt", account: account)
+            uploadingItem.status = Status.uploading.rawValue
+            uploadingItem.uploaded = false
+            database.addItemMetadata(uploadingItem)
+            try database.setItemMetadataWriteFailureForTesting(true)
+        }
 
         let response = Data("""
         <d:multistatus xmlns:d="DAV:">

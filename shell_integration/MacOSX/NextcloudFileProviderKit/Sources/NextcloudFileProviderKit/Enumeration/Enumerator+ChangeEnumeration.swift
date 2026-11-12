@@ -27,7 +27,7 @@ extension Enumerator {
 
         // No matter what happens here we finish enumeration in some way, either from the error
         // handling below or from draining the change buffer.
-        Task { [weak self] in
+        runEnumerationTask { [weak self] in
             guard let self else {
                 return
             }
@@ -62,14 +62,13 @@ extension Enumerator {
 
             let readResult = await Self.readServerUrl(
                 readPath,
-                account: account,
                 sourceMetadata: currentItem ?? enumeratedItemMetadata,
                 remoteInterface: remoteInterface,
                 dbManager: dbManager,
                 log: logger.log
             )
-            guard dbManager.isForCurrentDAVAccount() else {
-                observer.finishEnumeratingWithError(NSFileProviderError(.syncAnchorExpired))
+            if let error = enumerationErrorIfStopped(staleAccountError: .syncAnchorExpired) {
+                observer.finishEnumeratingWithError(error)
                 return
             }
 
@@ -97,15 +96,17 @@ extension Enumerator {
                     }
 
                     // Confirm the parent no longer lists the item before applying a deletion inferred from a 404.
+                    let operation = SyncOperations.Operation.current
                     let (parentListing, parentError) = await Self.listedIdentifiers(
                         at: itemMetadata.serverUrl,
                         depth: .targetAndDirectChildren,
                         account: account,
-                        remoteInterface: remoteInterface
+                        remoteInterface: remoteInterface,
+                        taskHandler: { operation?.registerReadTask($0) }
                     )
 
-                    guard dbManager.isForCurrentDAVAccount() else {
-                        observer.finishEnumeratingWithError(NSFileProviderError(.syncAnchorExpired))
+                    if let error = enumerationErrorIfStopped(staleAccountError: .syncAnchorExpired) {
+                        observer.finishEnumeratingWithError(error)
                         return
                     }
 
@@ -143,6 +144,11 @@ extension Enumerator {
                     )
                     return
                 } else if readError.isNoChangesError { // All is well, just no changed etags
+                    if let error = beginEnumerationDelivery(staleAccountError: .syncAnchorExpired) {
+                        observer.finishEnumeratingWithError(error)
+                        return
+                    }
+                    defer { SyncOperations.Operation.current?.finish() }
                     logger.info("Error was to say no changed files - not bad error. Finishing change enumeration.")
                     observer.finishEnumeratingChanges(upTo: anchor, moreComing: false)
                     return

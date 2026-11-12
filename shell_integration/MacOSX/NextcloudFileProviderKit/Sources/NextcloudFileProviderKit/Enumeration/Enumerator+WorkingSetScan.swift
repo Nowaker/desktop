@@ -30,7 +30,7 @@ extension Enumerator {
 
         let anchorKey = String(data: anchor.rawValue, encoding: .utf8) ?? ""
 
-        Task {
+        runEnumerationTask { [self] in
             // Derive the change set once per drain sequence. The scan is destructive — it persists its
             // discoveries to the database as it recurses — so on the framework's moreComing
             // re-invocations we must drain the buffer rather than re-derive, or every change beyond the
@@ -50,8 +50,8 @@ extension Enumerator {
                 logger.debug("Working-set change buffer not primed for anchor \(anchorKey); deriving changes.", [.account: account])
 
                 let serverChanges = await scanMaterialisedItemsForRemoteChanges()
-                guard dbManager.isForCurrentDAVAccount() else {
-                    observer.finishEnumeratingWithError(NSFileProviderError(.syncAnchorExpired))
+                if let error = enumerationErrorIfStopped(staleAccountError: .syncAnchorExpired) {
+                    observer.finishEnumeratingWithError(error)
                     return
                 }
                 dbManager.workingSetResumeRequest.record(serverChanges.stoppedAtDeadline)
@@ -372,7 +372,6 @@ extension Enumerator {
         func readListing() async -> RemoteReadResult {
             await Self.readServerUrl(
                 remotePath,
-                account: account,
                 sourceMetadata: metadata,
                 remoteInterface: remoteInterface,
                 dbManager: dbManager,

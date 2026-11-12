@@ -89,7 +89,8 @@ extension ItemMetadataRecord {
     static var hasPendingUpload: SQLExpression {
         Columns.deleted == false
             && (Columns.status == Status.inUpload.rawValue
-                || Columns.status == Status.uploading.rawValue
+                || isUploading
+                || isUploadingConflictCopy
                 || (uploadErrorStatuses.contains(Columns.status) && Columns.uploaded == false))
     }
 
@@ -99,8 +100,13 @@ extension ItemMetadataRecord {
             || (Columns.directory == false && Columns.downloaded == true)
     }
 
+    /// The transfers whose status must be reset before synchronization resumes.
+    static var hasActiveTransfer: SQLExpression {
+        isDownloading || isUploading
+    }
+
     /// Allow listings to refresh interrupted downloads and keep interrupted uploads pending.
-    /// Clear the upload attempt ID so a result from the old attempt cannot complete it.
+    /// Clear ordinary upload attempt IDs. Conflict copies keep their session so they can verify an earlier write.
     static var interruptedTransferAssignments: [ColumnAssignment] {
         let status = SQL("""
         CASE
@@ -122,6 +128,10 @@ extension ItemMetadataRecord {
 
     private static var isUploading: SQLExpression {
         Columns.status == Status.uploading.rawValue
+    }
+
+    private static var isUploadingConflictCopy: SQLExpression {
+        Columns.status == Status.uploadConflictCopy.rawValue && Columns.session != ""
     }
 
     /// Downloaded, live files that are neither pinned nor local conflict copies.

@@ -161,7 +161,7 @@ extension DatabaseTestSuites {
             moved.parent = destination
             let remoteInterface = MockRemoteInterface(account: account, rootItem: root)
 
-            let result = await Enumerator.readServerUrl(filesUrl + "/dst/oud", account: account, remoteInterface: remoteInterface, dbManager: manager, depth: .target, log: log)
+            let result = await Enumerator.readServerUrl(filesUrl + "/dst/oud", remoteInterface: remoteInterface, dbManager: manager, depth: .target, log: log)
 
             #expect(result.error == nil)
             #expect(manager.itemMetadata(ocId: "folder")?.fileName == "oud")
@@ -1007,7 +1007,7 @@ extension DatabaseTestSuites {
 
             try await observer.enumerateChanges()
             _ = await readDestination(through: .depthOne, remoteInterface: remoteInterface)
-            _ = await Enumerator.readServerUrl(filesUrl + "/dst/Ontwerp", account: account, remoteInterface: remoteInterface, dbManager: manager, log: log)
+            _ = await Enumerator.readServerUrl(filesUrl + "/dst/Ontwerp", remoteInterface: remoteInterface, dbManager: manager, log: log)
 
             #expect(observer.deletedItemIdentifiers.isEmpty)
             expectDescendantsMoved(to: filesUrl + "/dst/Ontwerp")
@@ -1022,8 +1022,8 @@ extension DatabaseTestSuites {
 
             try await observer.enumerateChanges()
             _ = await readDestination(through: .depthOne, remoteInterface: remoteInterface)
-            let inFolder = await Enumerator.readServerUrl(filesUrl + "/dst/Ontwerp", account: account, remoteInterface: remoteInterface, dbManager: manager, log: log)
-            let inSubfolder = await Enumerator.readServerUrl(filesUrl + "/dst/Ontwerp/sub", account: account, remoteInterface: remoteInterface, dbManager: manager, log: log)
+            let inFolder = await Enumerator.readServerUrl(filesUrl + "/dst/Ontwerp", remoteInterface: remoteInterface, dbManager: manager, log: log)
+            let inSubfolder = await Enumerator.readServerUrl(filesUrl + "/dst/Ontwerp/sub", remoteInterface: remoteInterface, dbManager: manager, log: log)
 
             #expect(observer.deletedItemIdentifiers.map(\.rawValue) == ["folder"])
             #expect(["folder", "file", "subfolder", "nested"].allSatisfy { manager.itemMetadata(ocId: $0)?.deleted == false })
@@ -1116,7 +1116,6 @@ extension DatabaseTestSuites {
             await Enumerator.readServerUrl(
                 filesUrl + "/dst",
                 pageSettings: read == .paged ? (page: nil, index: 0, size: 100) : nil,
-                account: account,
                 remoteInterface: remoteInterface,
                 dbManager: manager,
                 log: log
@@ -1159,7 +1158,7 @@ extension DatabaseTestSuites {
         @Test func aSingleItemReadOfASecondMountKeepsTheStoredFolder() async {
             seedFolderBelowSource()
 
-            let result = await Enumerator.readServerUrl(filesUrl + "/dst/Ontwerp", account: account, remoteInterface: remoteInterface(secondMount: true), dbManager: manager, depth: .target, log: log)
+            let result = await Enumerator.readServerUrl(filesUrl + "/dst/Ontwerp", remoteInterface: remoteInterface(secondMount: true), dbManager: manager, depth: .target, log: log)
 
             #expect(result.error == nil)
             expectDescendantsStayBelowSource()
@@ -1243,7 +1242,7 @@ extension DatabaseTestSuites {
             addSeededContents(to: remoteInterface, below: "src")
             addSeededContents(to: remoteInterface, below: "dst")
 
-            _ = await Enumerator.readServerUrl(filesUrl + "/dst/Ontwerp", account: account, remoteInterface: remoteInterface, dbManager: manager, log: log)
+            _ = await Enumerator.readServerUrl(filesUrl + "/dst/Ontwerp", remoteInterface: remoteInterface, dbManager: manager, log: log)
 
             #expect(["folder", "file", "subfolder", "nested"].allSatisfy { manager.itemMetadata(ocId: $0)?.deleted == false })
             #expect(manager.itemMetadata(ocId: "nested").flatMap { manager.parentItemIdentifierFromMetadata($0) } == NSFileProviderItemIdentifier("subfolder"))
@@ -1293,7 +1292,7 @@ extension DatabaseTestSuites {
                 recorder.add(remotePath)
             }
 
-            let result = await Enumerator.readServerUrl(filesUrl + "/src", account: account, remoteInterface: remoteInterface, dbManager: manager, log: log)
+            let result = await Enumerator.readServerUrl(filesUrl + "/src", remoteInterface: remoteInterface, dbManager: manager, log: log)
 
             #expect(result.error == nil)
             #expect(recorder.paths == [filesUrl + "/src"])
@@ -1328,7 +1327,7 @@ extension DatabaseTestSuites {
                 recorder.add(remotePath)
             }
 
-            let result = await Enumerator.readServerUrl(filesUrl + "/dst", account: account, remoteInterface: remoteInterface, dbManager: manager, log: log)
+            let result = await Enumerator.readServerUrl(filesUrl + "/dst", remoteInterface: remoteInterface, dbManager: manager, log: log)
 
             #expect(result.error == nil)
             #expect(recorder.paths == [filesUrl + "/dst"])
@@ -1379,7 +1378,7 @@ extension DatabaseTestSuites {
                 }
             }
 
-            let result = await Enumerator.readServerUrl(filesUrl + "/dst", account: account, remoteInterface: remoteInterface, dbManager: manager, isCancelled: { !cancelled.paths.isEmpty }, log: log)
+            let result = await Enumerator.readServerUrl(filesUrl + "/dst", remoteInterface: remoteInterface, dbManager: manager, isCancelled: { !cancelled.paths.isEmpty }, log: log)
 
             #expect(result.error == .cancelled)
             expectDescendantsStayBelowSource()
@@ -1404,7 +1403,7 @@ extension DatabaseTestSuites {
                 mount?.children = [sub]
             }
 
-            let result = await Enumerator.readServerUrl(filesUrl + "/dst/Ontwerp", account: account, remoteInterface: remoteInterface, dbManager: manager, log: log)
+            let result = await Enumerator.readServerUrl(filesUrl + "/dst/Ontwerp", remoteInterface: remoteInterface, dbManager: manager, log: log)
 
             #expect(result.error == nil)
             #expect(manager.itemMetadata(ocId: "subfolder")?.serverUrl == filesUrl + "/dst/Ontwerp")
@@ -1420,9 +1419,9 @@ extension DatabaseTestSuites {
             file.parent = destination
             destination?.children.insert(file, at: 0)
 
-            let firstPage = await Enumerator.readServerUrl(filesUrl + "/dst", pageSettings: (page: nil, index: 0, size: 2), account: account, remoteInterface: remoteInterface, dbManager: manager, log: log)
+            let firstPage = await Enumerator.readServerUrl(filesUrl + "/dst", pageSettings: (page: nil, index: 0, size: 2), remoteInterface: remoteInterface, dbManager: manager, log: log)
             let token = try #require(firstPage.nextPage?.token?.data(using: .utf8))
-            let secondPage = await Enumerator.readServerUrl(filesUrl + "/dst", pageSettings: (page: NSFileProviderPage(token), index: 1, size: 2), account: account, remoteInterface: remoteInterface, dbManager: manager, log: log)
+            let secondPage = await Enumerator.readServerUrl(filesUrl + "/dst", pageSettings: (page: NSFileProviderPage(token), index: 1, size: 2), remoteInterface: remoteInterface, dbManager: manager, log: log)
 
             #expect(firstPage.error == nil)
             #expect(secondPage.error == nil)

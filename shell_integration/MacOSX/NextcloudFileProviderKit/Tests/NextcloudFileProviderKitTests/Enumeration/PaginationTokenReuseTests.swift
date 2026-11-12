@@ -89,7 +89,7 @@ struct PaginationTokenReuseTests {
         try await observer.enumerateItemsPage(page: NSFileProviderPage.initialPageSortedByName as NSFileProviderPage)
 
         change()
-        let scan = await Enumerator.readServerUrl(folder.remotePath, account: account, remoteInterface: remoteInterface, dbManager: manager, recordVisit: false, log: FileProviderLogMock())
+        let scan = await Enumerator.readServerUrl(folder.remotePath, remoteInterface: remoteInterface, dbManager: manager, recordVisit: false, log: FileProviderLogMock())
         #expect(scan.error == nil)
 
         while let page = observer.page {
@@ -188,7 +188,6 @@ struct PaginationTokenReuseTests {
             #expect(manager.itemMetadata(ocId: original.identifier)?.deleted == true)
             let destination = await Enumerator.readServerUrl(
                 rootItem.remotePath,
-                account: account,
                 remoteInterface: remote,
                 dbManager: manager,
                 recordVisit: false,

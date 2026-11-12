@@ -259,7 +259,6 @@ struct PendingWorkingSetScanTests {
             func readDestination() async -> RemoteReadResult {
                 await Enumerator.readServerUrl(
                     destination.remotePath,
-                    account: account,
                     remoteInterface: remote,
                     dbManager: manager,
                     log: FileProviderLogMock()
@@ -314,7 +313,6 @@ struct PendingWorkingSetScanTests {
         let remote = MockRemoteInterface(account: account, rootItem: root)
         let read = await Enumerator.readServerUrl(
             folder.remotePath,
-            account: account,
             remoteInterface: remote,
             dbManager: manager,
             log: FileProviderLogMock()
@@ -370,7 +368,6 @@ struct PendingWorkingSetScanTests {
         let remote = MockRemoteInterface(account: account, rootItem: root)
         let read = await Enumerator.readServerUrl(
             folder.remotePath,
-            account: account,
             remoteInterface: remote,
             dbManager: manager,
             log: FileProviderLogMock()
