@@ -536,23 +536,13 @@ public final class FilesDatabaseManager: Sendable {
     // MARK: - Lookup workers
 
     func matchesParentURLAndFileName(parentURL: String, fileName: String) -> SQLExpression {
-        matchStoredParentLocation(for: parentURL) {
-            ItemMetadataRecord.matchesStoredParentLocationAndFileName(parentLocation: $0, fileName: fileName)
-        }
+        guard let parent = account.davPath(forURL: parentURL) else { return false.sqlExpression }
+        return ItemMetadataRecord.matchesStoredParentLocationAndFileName(parent: parent, fileName: fileName)
     }
 
     func matchesParentDirectoryURL(_ directoryURL: String, includingDescendants: Bool) -> SQLExpression {
-        matchStoredParentLocation(for: directoryURL) {
-            ItemMetadataRecord.matchesStoredParentLocation($0, includingDescendants: includingDescendants)
-        }
-    }
-
-    /// Remove the domain's DAV root from the parent URL before comparing it with SQLite paths.
-    func matchStoredParentLocation(
-        for parentURL: String,
-        matching predicate: (String) -> SQLExpression
-    ) -> SQLExpression {
-        predicate(account.davRelativePath(forURL: parentURL) ?? parentURL)
+        guard let parent = account.davPath(forURL: directoryURL) else { return false.sqlExpression }
+        return ItemMetadataRecord.matchesStoredParentLocation(parent, includingDescendants: includingDescendants)
     }
 
     func itemMetadata(ocId: String, in db: Database) throws -> ItemMetadataRecord? {
@@ -581,30 +571,19 @@ public final class FilesDatabaseManager: Sendable {
         matching predicate: SQLExpression? = nil,
         in db: Database
     ) throws -> ItemMetadataRecord? {
-        if let relativePath = account.davRelativePath(forURL: rawRemoteURL),
-           Account.isStoredFilesRootLocation(relativePath)
-        {
+        guard let location = account.davPath(forURL: rawRemoteURL) else { return nil }
+        if location.isFilesRoot {
             return try fetchFilesRootRecord(matching: predicate, in: db)
         }
 
-        // DAV responses contain decoded path components, so "#" and "?" can be part of a name.
-        // Split the original URL to preserve the hostname as written and keep those characters in the path.
-        guard let schemeSeparator = rawRemoteURL.range(of: "://"),
-              let pathStart = rawRemoteURL[schemeSeparator.upperBound...].firstIndex(of: "/"),
-              URLComponents(string: String(rawRemoteURL[..<pathStart]))?.host?.isEmpty == false
-        else {
-            return nil
-        }
-
-        let pathComponents = rawRemoteURL[pathStart...].split(separator: "/")
+        let pathComponents = location.path.split(separator: "/")
         guard let fileNameComponent = pathComponents.last else { return nil }
 
-        let fileName = String(fileNameComponent)
-        let parentEnd = pathComponents.dropLast().last?.endIndex ?? rawRemoteURL.index(after: pathStart)
-        let rawParentURL = String(rawRemoteURL[..<parentEnd])
+        let parentEnd = pathComponents.dropLast().last?.endIndex ?? location.path.startIndex
+        let parent = DAVPath(root: location.root, path: String(location.path[..<parentEnd]))
 
         let request = ItemMetadataRecord
-            .filter(matchesParentURLAndFileName(parentURL: rawParentURL, fileName: fileName))
+            .filter(ItemMetadataRecord.matchesStoredParentLocationAndFileName(parent: parent, fileName: String(fileNameComponent)))
             .order(ItemMetadataRecord.Columns.deleted, ItemMetadataRecord.Columns.ocId)
         let matchingRequest = predicate.map { request.filter($0) } ?? request
         return try matchingRequest.fetchRecord(db, account: account, logger: logger)
@@ -770,28 +749,15 @@ public final class FilesDatabaseManager: Sendable {
         }
     }
 
-    /// Keep pending edits whose saved parent could not be bound to this domain.
-    private func rejectServerMetadataThatWouldOverwritePendingUpload(
-        _ metadata: SendableItemMetadata,
-        in db: Database
-    ) throws {
-        guard metadata.uploaded, !metadata.deleted, !metadata.hasPendingUpload else { return }
-        let pendingUpload = ItemMetadataRecord
-            .filter(key: metadata.ocId)
-            .filter(ItemMetadataRecord.hasPendingUpload)
-            .filter(!ItemMetadataRecord.hasStoredDAVRelativeParent)
-        guard try pendingUpload.isEmpty(db) else { throw NKError.invalidData }
-    }
-
     /// Persist `metadata`, evicting any other live row at its logical address first.
     func insertItemMetadata(_ metadata: SendableItemMetadata, in db: Database) throws {
         guard !metadata.ocId.isEmpty else {
             logger.error("Refusing to persist item metadata with empty ocId.", [.name: metadata.fileName, .url: metadata.serverUrl])
             return
         }
-        try rejectServerMetadataThatWouldOverwritePendingUpload(metadata, in: db)
-        try evictLogicalDuplicates(of: metadata, in: db)
-        try ItemMetadataRecord(metadata, domainAccount: self.account).upsertRow(db)
+        let record = try ItemMetadataRecord(metadata, domainAccount: account)
+        try evictLogicalDuplicates(of: record, in: db)
+        try record.upsertRow(db)
         logger.debug("Added item metadata.", [.item: metadata.ocId, .name: metadata.fileName, .url: metadata.serverUrl])
     }
 
@@ -898,7 +864,8 @@ public final class FilesDatabaseManager: Sendable {
         guard existing.hasPendingUpload,
               !existing.directory,
               !incoming.directory,
-              !hasSameListingLocation(existing, incoming)
+              !hasSameListingLocation(existing, incoming),
+              let parent = account.davPath(forURL: incoming.serverUrl)
         else { return nil }
 
         var relocated = existing
@@ -915,7 +882,7 @@ public final class FilesDatabaseManager: Sendable {
             relocated.status = Status.uploadError.rawValue
             relocated.uploaded = false
         }
-        relocated.updateLocation(parentURL: incoming.serverUrl, fileName: incoming.fileName, domainAccount: account)
+        relocated.updateLocation(parent: parent, fileName: incoming.fileName, domainAccount: account)
         relocated.fileNameView = incoming.fileNameView
         relocated.name = incoming.name
         relocated.lockToken = nil
@@ -1435,9 +1402,15 @@ public final class FilesDatabaseManager: Sendable {
             // payloads, so an ocId rotation (or rename whose target collides
             // with a third row) does not leave two non-deleted siblings at
             // the same parent path and name.
-            for metadata in metadatasToCreate + metadatasToUpdate {
+            let recordsToCreate = try metadatasToCreate.map {
+                try ItemMetadataRecord($0, domainAccount: account)
+            }
+            let recordsToUpdate = try metadatasToUpdate.map {
+                try ItemMetadataRecord($0, domainAccount: account)
+            }
+            for record in recordsToCreate + recordsToUpdate {
                 try evictLogicalDuplicates(
-                    of: metadata,
+                    of: record,
                     in: db,
                     preservingOcIds: movingOcIds,
                     rejectInFlightEvictions: true,
@@ -1458,9 +1431,8 @@ public final class FilesDatabaseManager: Sendable {
                 }
             }
 
-            for metadata in metadatasToUpdate + metadatasToCreate {
-                try rejectServerMetadataThatWouldOverwritePendingUpload(metadata, in: db)
-                try ItemMetadataRecord(metadata, domainAccount: self.account).upsertRow(db)
+            for record in recordsToUpdate + recordsToCreate {
+                try record.upsertRow(db)
             }
 
             if let visitToRecord {
@@ -1708,7 +1680,7 @@ public final class FilesDatabaseManager: Sendable {
             let name = Self.conflictCopyName(storedAtPath.fileName, reserving: reservedNames)
             reservedNames.insert(Self.conflictNameKey(name))
             var copy = storedAtPath
-            copy.updateLocation(parentURL: storedAtPath.serverUrl, fileName: name, domainAccount: self.account)
+            copy.updateLocation(parent: storedAtPath.storedDAVParent, fileName: name, domainAccount: account)
             copy.fileNameView = name
             copy.name = name
             copy.lock = false
@@ -1884,8 +1856,8 @@ public final class FilesDatabaseManager: Sendable {
 
     private func listingKey(_ url: String) -> String {
         let trimmedURL = Self.trimListingUrl(url)
-        let relativePath = Account.davRelativePath(forURL: trimmedURL, accountBaseURL: account.serverUrl, backendUserID: account.id)
-        return (relativePath ?? trimmedURL).precomposedStringWithCanonicalMapping
+        guard let location = account.davPath(forURL: trimmedURL) else { return trimmedURL.precomposedStringWithCanonicalMapping }
+        return (location.root.rawValue + ":" + location.path).precomposedStringWithCanonicalMapping
     }
 
     private func hasSameListingLocation(_ first: any ItemMetadata, _ second: any ItemMetadata) -> Bool {
@@ -2259,7 +2231,6 @@ public final class FilesDatabaseManager: Sendable {
                 }
 
                 if existingLocationOnly {
-                    try self.rejectServerMetadataThatWouldOverwritePendingUpload(metadata, in: db)
                     try ItemMetadataRecord(metadata, domainAccount: self.account).upsertRow(db)
                 } else {
                     // File Provider can retry a failed upload at the reported address once it is persisted.
@@ -2645,23 +2616,27 @@ public final class FilesDatabaseManager: Sendable {
     }
 
     func renameItemMetadata(ocId: String, newServerUrl: String, newFileName: String, in db: Database) throws {
-        guard var itemMetadata = try itemMetadata(ocId: ocId, in: db) else {
+        guard let itemMetadata = try itemMetadata(ocId: ocId, in: db) else {
             logger.error("Could not find an item with ocID \(ocId) to rename to \(newFileName)")
             return
         }
+        guard let newParent = account.davPath(forURL: newServerUrl) else { throw NKError.invalidData }
+        try renameItemMetadata(itemMetadata, newParent: newParent, newFileName: newFileName, in: db)
+    }
 
-        let oldFileName = itemMetadata.fileName
-        let oldServerUrl = itemMetadata.serverUrl
-
-        itemMetadata.updateLocation(parentURL: newServerUrl, fileName: newFileName, domainAccount: account)
-        itemMetadata.fileNameView = newFileName
-        itemMetadata.lockToken = nil
-        // Stamped, so a listing of the new parent started before the move does not take the row for one it never returned.
-        itemMetadata.syncTime = Date()
-
-        try itemMetadata.upsertRow(db)
-
-        logger.debug("Renamed item \(oldFileName) to \(newFileName), moved from serverUrl: \(oldServerUrl) to serverUrl: \(newServerUrl)")
+    func renameItemMetadata(_ item: ItemMetadataRecord, newParent: DAVPath, newFileName: String, in db: Database) throws {
+        var renamed = item
+        renamed.updateLocation(parent: newParent, fileName: newFileName, domainAccount: account)
+        renamed.fileNameView = newFileName
+        renamed.lockToken = nil
+        // Protect the renamed row from listings that started before the move.
+        renamed.syncTime = Date()
+        try renamed.upsertRow(db)
+        logger.debug("Renamed item metadata.", [
+            .item: renamed.ocId,
+            .previousUrl: item.remotePath(),
+            .url: renamed.remotePath()
+        ])
     }
 
     func reconcileCompletedMove(
@@ -2700,12 +2675,8 @@ public final class FilesDatabaseManager: Sendable {
     public func parentItemIdentifierFromMetadata(
         _ metadata: SendableItemMetadata
     ) -> NSFileProviderItemIdentifier? {
-        let location = account.davRelativePath(forURL: metadata.serverUrl) ?? metadata.serverUrl
-
-        if Account.isStoredFilesRootLocation(location) {
-            return .rootContainer
-        } else if location == "trash:" || location == "trash:/" {
-            return .trashContainer
+        if let parent = account.davPath(forURL: metadata.serverUrl), parent.isRoot {
+            return parent.root == .files ? .rootContainer : .trashContainer
         }
 
         guard let parentDirectoryMetadata = parentDirectoryMetadataForItem(metadata) else {

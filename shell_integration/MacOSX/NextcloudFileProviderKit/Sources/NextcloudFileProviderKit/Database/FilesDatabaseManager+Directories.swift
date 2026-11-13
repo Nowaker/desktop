@@ -439,13 +439,16 @@ extension FilesDatabaseManager {
     /// - Returns: The descendants of `incoming` that moved with it.
     ///
     func placeDirectory(_ incoming: any ItemMetadata, in db: Database) throws -> [SendableItemMetadata] {
-        guard incoming.directory, !incoming.isFilesRoot else {
+        guard incoming.directory, !incoming.isFilesRoot, !incoming.ocId.isEmpty else {
             return []
         }
 
-        try parkDirectories(at: incoming.serverUrl, fileName: incoming.fileName, otherThan: incoming.ocId, in: db)
+        guard let newParent = account.davPath(forURL: incoming.serverUrl) else { throw NKError.invalidData }
+        try parkDirectories(at: newParent, fileName: incoming.fileName, otherThan: incoming.ocId, in: db)
 
-        guard let stored = try directoryMetadata(ocId: incoming.ocId, in: db), !stored.hasSameLocation(as: incoming) else {
+        guard let stored = try directoryMetadata(ocId: incoming.ocId, in: db),
+              stored.storedDAVParent != newParent || stored.fileName != incoming.fileName
+        else {
             return []
         }
 
@@ -454,7 +457,7 @@ extension FilesDatabaseManager {
 
         let movesAlone = try !countsAsLive && ItemMetadataRecord
             .filter(
-                matchesParentURLAndFileName(parentURL: stored.serverUrl, fileName: stored.fileName)
+                ItemMetadataRecord.matchesStoredParentLocationAndFileName(parent: stored.storedDAVParent, fileName: stored.fileName)
                     && ItemMetadataRecord.Columns.directory == true
                     && ItemMetadataRecord.Columns.deleted == false
                     && ItemMetadataRecord.Columns.ocId != stored.ocId
@@ -462,11 +465,17 @@ extension FilesDatabaseManager {
             .fetchCount(db) > 0
 
         guard !movesAlone else {
-            try renameItemMetadata(ocId: incoming.ocId, newServerUrl: incoming.serverUrl, newFileName: incoming.fileName, in: db)
+            try renameItemMetadata(stored, newParent: newParent, newFileName: incoming.fileName, in: db)
             return []
         }
 
-        return try renameDirectoryAndPropagateToChildren(ocId: incoming.ocId, newServerUrl: incoming.serverUrl, newFileName: incoming.fileName, includingDeleted: countsAsLive, in: db) ?? []
+        return try renameDirectoryAndPropagateToChildren(
+            stored,
+            newParent: newParent,
+            newFileName: incoming.fileName,
+            includingDeleted: countsAsLive,
+            in: db
+        )
     }
 
     ///
@@ -477,21 +486,34 @@ extension FilesDatabaseManager {
     /// the descendants of the two directories cannot then be told apart.
     ///
     func parkDirectories(at serverUrl: String, fileName: String, otherThan ocId: String, in db: Database) throws {
-        guard try ItemMetadataRecord.filter(key: ocId).filter(matchesParentURLAndFileName(parentURL: serverUrl, fileName: fileName)).fetchCount(db) == 0 else {
+        guard let parent = account.davPath(forURL: serverUrl) else { return }
+        try parkDirectories(at: parent, fileName: fileName, otherThan: ocId, in: db)
+    }
+
+    private func parkDirectories(at parent: DAVPath, fileName: String, otherThan ocId: String, in db: Database) throws {
+        let matchesLocation = ItemMetadataRecord.matchesStoredParentLocationAndFileName(parent: parent, fileName: fileName)
+        guard try ItemMetadataRecord.filter(key: ocId).filter(matchesLocation).fetchCount(db) == 0 else {
             return
         }
 
         let occupants = try ItemMetadataRecord
             .filter(
-                matchesParentURLAndFileName(parentURL: serverUrl, fileName: fileName)
+                matchesLocation
                     && ItemMetadataRecord.Columns.directory == true
+                    && !ItemMetadataRecord.isFilesRoot
                     && ItemMetadataRecord.Columns.ocId != ocId
             )
-            .fetchRecords(db, account: self.account, logger: logger)
+            .fetchRecords(db, account: account, logger: logger)
 
         for occupant in occupants {
             let separator = occupant.deleted ? Self.holdingNameSeparator + Self.holdingNameSeparator : Self.holdingNameSeparator
-            _ = try renameDirectoryAndPropagateToChildren(ocId: occupant.ocId, newServerUrl: occupant.serverUrl, newFileName: occupant.fileName + separator + occupant.ocId, in: db)
+            _ = try renameDirectoryAndPropagateToChildren(
+                occupant,
+                newParent: occupant.storedDAVParent,
+                newFileName: occupant.fileName + separator + occupant.ocId,
+                includingDeleted: true,
+                in: db
+            )
 
             try ItemMetadataRecord
                 .filter(key: occupant.ocId)
@@ -502,54 +524,74 @@ extension FilesDatabaseManager {
     }
 
     func renameDirectoryAndPropagateToChildren(
-        ocId: String, newServerUrl: String, newFileName: String, includingDeleted: Bool = true, in db: Database
+        ocId: String,
+        newServerUrl: String,
+        newFileName: String,
+        in db: Database
     ) throws -> [SendableItemMetadata]? {
         guard let directoryMetadata = try directoryMetadata(ocId: ocId, in: db) else {
-            logger.error("Could not find a directory with ocID \(ocId), cannot proceed with recursive renaming.", [.item: ocId])
+            logger.error("Could not find the directory for a recursive rename.", [.item: ocId])
             return nil
         }
+        guard let newParent = account.davPath(forURL: newServerUrl) else { throw NKError.invalidData }
+        return try renameDirectoryAndPropagateToChildren(
+            directoryMetadata,
+            newParent: newParent,
+            newFileName: newFileName,
+            includingDeleted: true,
+            in: db
+        )
+    }
 
-        let oldItemServerUrl = directoryMetadata.serverUrl
-        let oldItemFilename = directoryMetadata.fileName
-        let oldDirectoryServerUrl = oldItemServerUrl + "/" + oldItemFilename
-        let newDirectoryServerUrl = newServerUrl + "/" + newFileName
-        let childItemResults = try ItemMetadataRecord
-            .filter(matchesParentDirectoryURL(oldDirectoryServerUrl, includingDescendants: true))
+    private func renameDirectoryAndPropagateToChildren(
+        _ directoryMetadata: ItemMetadataRecord,
+        newParent: DAVPath,
+        newFileName: String,
+        includingDeleted: Bool,
+        in db: Database
+    ) throws -> [SendableItemMetadata] {
+        let oldDirectory = DAVPath(
+            root: directoryMetadata.storedDAVParent.root,
+            path: directoryMetadata.parentPath + "/" + directoryMetadata.fileName
+        )
+        let descendants = try ItemMetadataRecord
+            .filter(ItemMetadataRecord.matchesStoredParentLocation(oldDirectory, includingDescendants: true))
             .fetchRecords(db, account: account, logger: logger)
 
         // A deleted folder that stays behind keeps everything below it, so every moved row still has its parent.
-        let pathsLeftBehind = includingDeleted ? [] : descendants.filter { $0.deleted && $0.directory }.map { $0.serverUrl + "/" + $0.fileName }
+        let pathsLeftBehind = includingDeleted ? [] : descendants.filter { $0.deleted && $0.directory }.map { $0.parentPath + "/" + $0.fileName }
         let childItemResults = includingDeleted ? descendants : descendants.filter { child in
-            !child.deleted && !pathsLeftBehind.contains { child.serverUrl == $0 || child.serverUrl.hasPrefix($0 + "/") }
+            !child.deleted && !pathsLeftBehind.contains { child.parentPath == $0 || child.parentPath.hasPrefix($0 + "/") }
         }
 
-        try renameItemMetadata(ocId: ocId, newServerUrl: newServerUrl, newFileName: newFileName, in: db)
-        logger.debug("Renamed root renaming directory from \"\(oldDirectoryServerUrl)\" to \"\(newDirectoryServerUrl)\".", [.item: ocId])
-
+        try renameItemMetadata(directoryMetadata, newParent: newParent, newFileName: newFileName, in: db)
+        let newDirectoryPath = newParent.path + "/" + newFileName
+        let oldSeparatorCount = oldDirectory.path.unicodeScalars.lazy.filter { $0 == "/" }.count
+        let moveTime = Date()
         var movedChildren: [SendableItemMetadata] = []
         movedChildren.reserveCapacity(childItemResults.count)
 
         for var childItem in childItemResults {
-            let oldServerUrl = childItem.serverUrl
-            let movedServerUrl = oldServerUrl.replacingOccurrences(
-                of: oldDirectoryServerUrl, with: newDirectoryServerUrl
-            )
-            childItem.updateLocation(parentURL: movedServerUrl, fileName: childItem.fileName, domainAccount: account)
+            // The subtree query matched the prefix. Find the next slash without changing the stored suffix.
+            let childParent = childItem.parentPath.unicodeScalars
+            let suffixStart = childParent.indices.lazy
+                .filter { childParent[$0] == "/" }
+                .dropFirst(oldSeparatorCount)
+                .first ?? childParent.endIndex
+            let movedParent = DAVPath(root: newParent.root, path: newDirectoryPath + String(childParent[suffixStart...]))
+            let previousURL = childItem.remotePath()
+            childItem.updateLocation(parent: movedParent, fileName: childItem.fileName, domainAccount: account)
             childItem.lockToken = nil
-            childItem.syncTime = Date()
+            childItem.syncTime = moveTime
             try childItem.upsertRow(db)
             movedChildren.append(childItem.metadata)
-            logger.debug(
-                """
-                Moved childItem at: \(oldServerUrl)
-                                to: \(movedServerUrl)
-                """
-            )
+            logger.debug("Moved descendant metadata.", [
+                .item: childItem.ocId,
+                .previousUrl: previousURL,
+                .url: childItem.remotePath()
+            ])
         }
 
-        return try ItemMetadataRecord
-            .filter(matchesParentDirectoryURL(newDirectoryServerUrl, includingDescendants: true))
-            .fetchRecords(db, account: account, logger: logger)
-            .map(\.metadata)
+        return movedChildren
     }
 }

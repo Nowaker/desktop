@@ -17,16 +17,19 @@ extension DatabaseTestSuites {
     struct DatabaseSchemaTests {
         let manager = DatabaseTestSuites.makeManager()
 
-        @Test func migratorCreatesTheFinalSchema() throws {
+        @Test func migratorCreatesTheCurrentSchema() throws {
             try manager.writer.read { db in
                 let tables = try DatabaseSchema.tableNames.map { try db.tableExists($0) }
-                let itemColumns = try db.columns(in: ItemMetadataRecord.databaseTableName).map(\.name)
+                let columns = try db.columns(in: ItemMetadataRecord.databaseTableName)
+                let itemColumns = Set(columns.map(\.name))
                 let identityColumns = try db.columns(in: StoreIdentityRecord.databaseTableName).map(\.name)
                 #expect(!tables.contains(false))
                 #expect(DatabaseSchema.tableNames.count == 8)
                 #expect(try DatabaseSchema.migrator.appliedIdentifiers(db) == ["v1_initial"])
                 #expect(try Int.fetchOne(db, sql: "PRAGMA user_version") == StoreVersion.current)
-                #expect(Set(itemColumns).isDisjoint(with: ["account", "urlBase", "user", "userId", "path"]))
+                #expect(itemColumns.isDisjoint(with: ["account", "urlBase", "user", "userId", "path", "serverUrl", "normalizedServerUrl"]))
+                #expect(itemColumns.isSuperset(of: ["davRoot", "parentPath", "normalizedParentPath"]))
+                #expect(columns.first { $0.name == "davRoot" }?.isNotNull == true)
                 #expect(identityColumns.contains("accountBinding"))
             }
         }
@@ -54,7 +57,7 @@ extension DatabaseTestSuites {
             let digest = SHA256.hash(data: Data(schema.utf8)).map { String(format: "%02x", $0) }.joined()
 
             // A change of the schema changes this digest; update the expectation with it.
-            #expect(digest == "2cf55c92d18f7285df7aeb46dcc9c88bc0e489469b8fe977ce4f0e4f9c5aa7a4", "Schema:\n\(schema)")
+            #expect(digest == "80c58647b22cbd1574808be4f3df957a224c5c8c44dc39bf30ac4f008c4ae332", "Schema:\n\(schema)")
         }
 
         @Test func reopeningAnExistingDatabaseKeepsItsRows() throws {
@@ -387,12 +390,13 @@ extension DatabaseTestSuites {
         }
 
         @Test func locationQueriesUseTheLocationIndex() throws {
+            let parentURL = DatabaseTestSuites.account.davFilesUrl + "/Team"
             let plans = try manager.writer.read { db in
                 try [
                     manager.filesRootRequest,
-                    ItemMetadataRecord.filter(ItemMetadataRecord.matchesStoredParentLocationAndFileName(parentLocation: "https://a/b", fileName: "c")),
-                    ItemMetadataRecord.filter(ItemMetadataRecord.matchesStoredParentLocation("https://a/b", includingDescendants: false)),
-                    ItemMetadataRecord.filter(ItemMetadataRecord.matchesStoredParentLocation("https://a/b", includingDescendants: true))
+                    ItemMetadataRecord.filter(manager.matchesParentURLAndFileName(parentURL: parentURL, fileName: "report.txt")),
+                    ItemMetadataRecord.filter(manager.matchesParentDirectoryURL(parentURL, includingDescendants: false)),
+                    ItemMetadataRecord.filter(manager.matchesParentDirectoryURL(parentURL, includingDescendants: true))
                 ].map { request -> String in
                     let statement = try request.makePreparedRequest(db).statement
                     return try Row
@@ -406,6 +410,8 @@ extension DatabaseTestSuites {
             #expect(rootPlan.contains("normalizedFileName=?"), "Plan: \(rootPlan)")
             for plan in plans {
                 #expect(plan.contains("itemMetadata_on_location"), "Plan: \(plan)")
+                #expect(plan.contains("davRoot=?"), "Plan: \(plan)")
+                #expect(plan.contains("normalizedParentPath"), "Plan: \(plan)")
                 #expect(!plan.contains("SCAN itemMetadata"), "Plan: \(plan)")
             }
         }

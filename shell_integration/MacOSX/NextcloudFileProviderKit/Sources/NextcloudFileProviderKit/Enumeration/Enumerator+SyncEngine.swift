@@ -343,7 +343,7 @@ extension Enumerator {
         }
 
         let account = dbManager.account
-        guard account.ownsDAVReadURL(serverUrl, sourceMetadata: sourceMetadata) else {
+        guard account.davReadPath(for: serverUrl, sourceMetadata: sourceMetadata) != nil else {
             logger.error("Skipping DAV read outside the current account roots.", [.url: serverUrl])
             return RemoteReadResult(error: .invalidData)
         }
@@ -431,8 +431,7 @@ extension Enumerator {
             logger.error("Read of URL did fail.", [.error: error, .url: serverUrl])
             // A 404 at the account's Files root means the domain could not be read. Let Finder retry.
             if error.isNotFoundError,
-               let davPath = account.davRelativePath(forURL: serverUrl),
-               Account.isStoredFilesRootLocation(davPath) {
+               account.davPath(forURL: serverUrl)?.isFilesRoot == true {
                 return RemoteReadResult(error: .invalidData)
             }
             return RemoteReadResult(error: error)
@@ -699,7 +698,7 @@ extension Enumerator {
               let target = files.first?.toItemMetadata(),
               target.account == account.ncKitAccount,
               !target.ocId.isEmpty,
-              account.davResponseForms(of: path).contains(where: { target.hasSameRemotePath(as: $0) })
+              account.hasSameDAVPath(target.remotePath(), path)
         else { return nil }
         return target
     }
@@ -715,7 +714,7 @@ extension Enumerator {
         remoteInterface: RemoteInterface,
         taskHandler: @Sendable @escaping (URLSessionTask) -> Void
     ) async -> (SendableItemMetadata?, NKError) {
-        guard account.ownsDAVReadURL(path, sourceMetadata: sourceMetadata) else { return (nil, .invalidData) }
+        guard account.davReadPath(for: path, sourceMetadata: sourceMetadata) != nil else { return (nil, .invalidData) }
         let (_, files, _, error) = await remoteInterface.enumerate(
             remotePath: path,
             depth: .target,
