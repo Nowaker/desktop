@@ -695,7 +695,6 @@ extension Enumerator {
     private func dropChildrenNotListed(since listingStart: Date, isCancelled: @Sendable @escaping () -> Bool) -> Bool {
         guard let dropped = dbManager.deleteChildrenNotListed(
             of: serverUrl,
-            account: account.ncKitAccount,
             since: listingStart,
             expectedDirectoryOcId: enumeratedItemIdentifier.rawValue,
             isCancelled: isCancelled

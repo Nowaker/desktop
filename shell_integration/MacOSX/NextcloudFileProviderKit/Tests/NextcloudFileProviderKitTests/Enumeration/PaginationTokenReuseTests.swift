@@ -218,7 +218,6 @@ struct PaginationTokenReuseTests {
 
         #expect(throws: NKError.staleRemoteRead) {
             try manager.reconcileDepth1Read(
-                account: account.ncKitAccount,
                 serverUrl: folder.remotePath,
                 updatedMetadatas: [folder.toItemMetadata(account: account), replacement],
                 keepExistingDownloadState: true,

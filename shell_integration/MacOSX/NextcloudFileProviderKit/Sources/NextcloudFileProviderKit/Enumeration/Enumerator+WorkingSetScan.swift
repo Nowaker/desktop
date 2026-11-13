@@ -182,7 +182,7 @@ extension Enumerator {
         }
 
         // Trashing moves `serverUrl` to the trashbin, so a trashed row does not count.
-        guard let somethingIsMaterialised = dbManager.hasMaterialisedItem(of: account),
+        guard let somethingIsMaterialised = dbManager.hasMaterialisedItem(below: account.davFilesUrl),
               let pendingUploads = dbManager.workingSetPendingUploads()
         else {
             return ([], [], true, 0, false, [:], [], [:])

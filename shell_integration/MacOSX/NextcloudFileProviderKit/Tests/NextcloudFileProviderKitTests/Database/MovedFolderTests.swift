@@ -58,7 +58,7 @@ extension DatabaseTestSuites {
         private func write(_ listing: [SendableItemMetadata], through read: Read) -> ChangeSet? {
             switch read {
                 case .depthOne:
-                    return manager.depth1ReadUpdateItemMetadatas(account: account.ncKitAccount, serverUrl: listing[0].serverUrl + "/" + listing[0].fileName, updatedMetadatas: listing, keepExistingDownloadState: true)
+                    return manager.depth1ReadUpdateItemMetadatas(serverUrl: listing[0].remotePath(), updatedMetadatas: listing, keepExistingDownloadState: true)
                 case .paged:
                     let files = listing.map { metadata in
                         let item = remoteItem(metadata.ocId, metadata.fileName, at: metadata.serverUrl, directory: metadata.directory)
@@ -74,7 +74,7 @@ extension DatabaseTestSuites {
         }
 
         private func liveRows(at serverUrl: String, named fileName: String) -> [SendableItemMetadata] {
-            manager.itemMetadatas(account: account.ncKitAccount, underServerUrl: serverUrl)
+            manager.itemMetadatas()
                 .filter { $0.serverUrl == serverUrl && $0.fileName == fileName && !$0.deleted }
         }
 
@@ -119,7 +119,7 @@ extension DatabaseTestSuites {
             let destination = metadata("dst", "dst", at: filesUrl, directory: true)
             let moved = metadata("folder", "oud", at: filesUrl + "/dst", directory: true)
 
-            let changes = manager.depth1ReadUpdateItemMetadatas(account: account.ncKitAccount, serverUrl: filesUrl + "/dst", updatedMetadatas: [destination, moved], keepExistingDownloadState: true)
+            let changes = manager.depth1ReadUpdateItemMetadatas(serverUrl: filesUrl + "/dst", updatedMetadatas: [destination, moved], keepExistingDownloadState: true)
 
             #expect(manager.itemMetadata(ocId: "folder")?.serverUrl == filesUrl + "/dst")
             #expect(manager.itemMetadata(ocId: "folder")?.fileName == "oud")
@@ -136,7 +136,7 @@ extension DatabaseTestSuites {
             let destination = metadata("dst", "dst", at: filesUrl, directory: true)
             let moved = metadata("folder", "Ontwerp", at: filesUrl + "/dst", directory: true)
 
-            _ = manager.depth1ReadUpdateItemMetadatas(account: account.ncKitAccount, serverUrl: filesUrl + "/dst", updatedMetadatas: [destination, moved], keepExistingDownloadState: true)
+            _ = manager.depth1ReadUpdateItemMetadatas(serverUrl: filesUrl + "/dst", updatedMetadatas: [destination, moved], keepExistingDownloadState: true)
 
             expectDescendantsMoved(to: filesUrl + "/dst/Ontwerp")
         }
@@ -176,7 +176,6 @@ extension DatabaseTestSuites {
             store(storedByA)
 
             let changes = try #require(manager.depth1ReadUpdateItemMetadatas(
-                account: account.ncKitAccount,
                 serverUrl: filesUrl + "/b",
                 updatedMetadatas: [metadata("b", "b", at: filesUrl, directory: true), metadata("x", "x", at: filesUrl + "/b", directory: true)],
                 keepExistingDownloadState: true,
@@ -201,7 +200,6 @@ extension DatabaseTestSuites {
 
             for (listing, storedAtListingStart) in zip(listings, storedAtListingStarts) {
                 let changes = manager.depth1ReadUpdateItemMetadatas(
-                    account: account.ncKitAccount,
                     serverUrl: listing[0].remotePath(),
                     updatedMetadatas: listing,
                     keepExistingDownloadState: true,
@@ -222,7 +220,6 @@ extension DatabaseTestSuites {
             _ = manager.renameDirectoryAndPropagateToChildren(ocId: "a", newServerUrl: filesUrl, newFileName: "c")
 
             let changes = manager.depth1ReadUpdateItemMetadatas(
-                account: account.ncKitAccount,
                 serverUrl: filesUrl + "/b",
                 updatedMetadatas: [metadata("b", "b", at: filesUrl, directory: true), metadata("x", "x", at: filesUrl + "/b", directory: true)],
                 keepExistingDownloadState: true,
@@ -298,7 +295,7 @@ extension DatabaseTestSuites {
             let movedOut = metadata("subfolder", "sub", at: filesUrl + "/src", directory: true)
             let children = renamedFolderListedFirst ? [renamed, movedOut] : [movedOut, renamed]
 
-            let changes = manager.depth1ReadUpdateItemMetadatas(account: account.ncKitAccount, serverUrl: filesUrl + "/src", updatedMetadatas: [source] + children, keepExistingDownloadState: true)
+            let changes = manager.depth1ReadUpdateItemMetadatas(serverUrl: filesUrl + "/src", updatedMetadatas: [source] + children, keepExistingDownloadState: true)
 
             #expect(manager.itemMetadata(ocId: "subfolder")?.serverUrl == filesUrl + "/src")
             #expect(manager.itemMetadata(ocId: "nested")?.serverUrl == filesUrl + "/src/sub")
@@ -444,7 +441,7 @@ extension DatabaseTestSuites {
                 metadata("new-report", "Report.docx", at: filesUrl + "/src/Project")
             )
 
-            let changes = manager.depth1ReadUpdateItemMetadatas(account: account.ncKitAccount, serverUrl: filesUrl + "/dst", updatedMetadatas: [
+            let changes = manager.depth1ReadUpdateItemMetadatas(serverUrl: filesUrl + "/dst", updatedMetadatas: [
                 metadata("dst", "dst", at: filesUrl, directory: true),
                 metadata("new-project", "Project", at: filesUrl + "/dst", directory: true)
             ], keepExistingDownloadState: true)

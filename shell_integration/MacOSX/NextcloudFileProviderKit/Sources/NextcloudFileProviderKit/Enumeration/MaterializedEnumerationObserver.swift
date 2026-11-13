@@ -51,7 +51,7 @@ public class MaterializedEnumerationObserver: NSObject, NSFileProviderEnumeratio
     }
 
     public func finishEnumerating(upTo nextPage: NSFileProviderPage?) {
-        if let nextPage {
+        if let nextPage, syncOperation?.isStopped != true {
             let activeEnumerator = enumerationLock.withLock { enumerator }
             activeEnumerator?.enumerateItems(for: self, startingAt: nextPage)
             return

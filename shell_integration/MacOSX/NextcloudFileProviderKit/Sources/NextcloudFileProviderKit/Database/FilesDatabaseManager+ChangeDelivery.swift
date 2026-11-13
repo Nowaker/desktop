@@ -208,7 +208,7 @@ extension FilesDatabaseManager {
                     let stillDeleted = ItemMetadataRecord
                         .filter(key: deletion.ocId)
                         .filter(ItemMetadataRecord.Columns.deleted == true && ItemMetadataRecord.revisionColumn == revision)
-                    for directory in try stillDeleted.filter(ItemMetadataRecord.Columns.directory == true).fetchRecords(db, logger: logger) {
+                    for directory in try stillDeleted.filter(ItemMetadataRecord.Columns.directory == true).fetchRecords(db, account: self.account, logger: logger) {
                         try removeRowsBelow(deletedDirectory: directory, in: db)
                     }
                     try stillDeleted.deleteAll(db)
@@ -287,11 +287,10 @@ extension FilesDatabaseManager {
         }
 
         let removable = try ItemMetadataRecord
-            .filter(ItemMetadataRecord.Columns.account == directory.account)
             .filter(self.matchesParentDirectoryURL(directory.remotePath(), includingDescendants: true))
             .filter(ItemMetadataRecord.Columns.status < Status.inUpload.rawValue)
             .filter(ItemMetadataRecord.Columns.isLockFileOfLocalOrigin == false)
-            .fetchRecords(db, logger: logger)
+            .fetchRecords(db, account: self.account, logger: logger)
             .filter { !$0.isAtHoldingPath }
             .map(\.ocId)
 

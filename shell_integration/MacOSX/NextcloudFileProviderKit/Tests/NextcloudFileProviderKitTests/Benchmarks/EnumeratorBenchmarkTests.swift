@@ -66,7 +66,6 @@ final class EnumeratorBenchmarkTests: NextcloudFileProviderKitTestCase {
     private func list(_ directory: MockRemoteItem, in dbManager: FilesDatabaseManager) {
         let files = [directory] + directory.children
         _ = dbManager.depth1ReadUpdateItemMetadatas(
-            account: Self.account.ncKitAccount,
             serverUrl: directory.remotePath,
             updatedMetadatas: files.map { $0.toItemMetadata(account: Self.account) },
             keepExistingDownloadState: true
@@ -137,7 +136,7 @@ final class EnumeratorBenchmarkTests: NextcloudFileProviderKitTestCase {
             dbManager.addItemMetadata(metadata)
         }
         // The system holds everything the user browsed, so none of it is a pending change.
-        dbManager.markReported(dbManager.itemMetadatas(account: Self.account.ncKitAccount))
+        dbManager.markReported(dbManager.itemMetadatas())
 
         let remoteInterface = MockRemoteInterface(account: Self.account, rootItem: rootItem)
         let recorder = EnumeratePathRecorder()
@@ -153,7 +152,6 @@ final class EnumeratorBenchmarkTests: NextcloudFileProviderKitTestCase {
     private func runPass(_ fixture: Fixture, from anchor: NSFileProviderSyncAnchor) async throws -> MockChangeObserver {
         let enumerator = try Enumerator(
             enumeratedItemIdentifier: .workingSet,
-            account: Self.account,
             remoteInterface: fixture.remoteInterface,
             dbManager: fixture.dbManager,
             log: FileProviderLogMock()
@@ -246,7 +244,6 @@ final class EnumeratorBenchmarkTests: NextcloudFileProviderKitTestCase {
         for directory in fixture.visitedDirectories {
             let enumerator = try Enumerator(
                 enumeratedItemIdentifier: NSFileProviderItemIdentifier(directory.identifier),
-                account: Self.account,
                 remoteInterface: fixture.remoteInterface,
                 dbManager: fixture.dbManager,
                 log: FileProviderLogMock()

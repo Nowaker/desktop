@@ -107,7 +107,6 @@ extension FilesDatabaseManager {
             let uploadsReconciled = try ItemMetadataRecord
                 .filter(
                     self.matchesParentDirectoryURL(serverUrl, includingDescendants: false)
-                        && ItemMetadataRecord.Columns.account == directory.account
                         && (ItemMetadataRecord.hasPendingUpload
                             || (ItemMetadataRecord.Columns.deleted == false
                                 && ItemMetadataRecord.Columns.status == Status.uploadError.rawValue))
@@ -157,22 +156,6 @@ extension FilesDatabaseManager {
             try ItemMetadataRecord
                 .filter(
                     self.matchesParentDirectoryURL(remotePath, includingDescendants: true)
-                        && ItemMetadataRecord.isMaterialised
-                        && ItemMetadataRecord.Columns.deleted == false
-                )
-                .limit(1)
-                .fetchCount(db) > 0
-        }
-    }
-
-    /// Whether a live materialized item of `account` is stored outside its trash, or `nil` when the read fails. Rows are matched by the account they came from, not by its files root, because a row can carry the DAV base as the response parser normalized it.
-    func hasMaterialisedItem(of account: Account) -> Bool? {
-        read("Could not look for materialized items.", [.url: account.davFilesUrl]) { db in
-            try ItemMetadataRecord
-                .filter(
-                    ItemMetadataRecord.Columns.urlBase == account.serverUrl
-                        && ItemMetadataRecord.Columns.userId == account.id
-                        && !self.matchesParentDirectoryURL(account.trashUrl, includingDescendants: true)
                         && ItemMetadataRecord.isMaterialised
                         && ItemMetadataRecord.Columns.deleted == false
                 )

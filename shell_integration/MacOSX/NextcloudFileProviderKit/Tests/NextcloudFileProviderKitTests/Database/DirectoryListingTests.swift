@@ -33,7 +33,6 @@ extension DatabaseTestSuites {
         @discardableResult
         private func list(_ directory: SendableItemMetadata, children: [SendableItemMetadata]) -> ChangeSet? {
             manager.depth1ReadUpdateItemMetadatas(
-                account: account.ncKitAccount,
                 serverUrl: directory.serverUrl + "/" + directory.fileName,
                 updatedMetadatas: [directory] + children,
                 keepExistingDownloadState: true
@@ -63,7 +62,7 @@ extension DatabaseTestSuites {
             keptAsListed.syncTime = Date() // A page's rows are converted, and stamped, after the listing started.
             _ = manager.persistPaginatedMetadata(target: nil, children: [keptAsListed])
 
-            let tombstoned = try #require(manager.deleteChildrenNotListed(of: directory.serverUrl + "/" + directory.fileName, account: account.ncKitAccount, since: listingStart))
+            let tombstoned = try #require(manager.deleteChildrenNotListed(of: directory.serverUrl + "/" + directory.fileName, since: listingStart))
 
             #expect(Set(tombstoned.map(\.ocId)) == ["gone", "goneDir"])
             for ocId in ["gone", "goneDir"] {
@@ -78,12 +77,36 @@ extension DatabaseTestSuites {
             #expect(manager.itemMetadata(ocId: "dir")?.deleted == false, "The listed directory itself is not a child.")
         }
 
+        @Test func aPaginatedListingKeepsTheServerFilesRoot() throws {
+            let root = makeDirectory(
+                ocId: "server-root",
+                fileName: SendableItemMetadata.filesRootPlaceholderName,
+                serverUrl: account.davFilesUrl
+            )
+            var missing = DatabaseTestSuites.makeFile(ocId: "missing", fileName: "Missing.txt", serverUrl: account.davFilesUrl)
+            missing.uploaded = true
+            missing.syncTime = old
+            try manager.insertForTesting(root)
+            try manager.insertForTesting(missing)
+
+            let tombstoned = try #require(manager.deleteChildrenNotListed(
+                of: account.davFilesUrl,
+                since: Date()
+            ))
+
+            #expect(tombstoned.map(\.ocId) == [missing.ocId])
+            #expect(manager.itemMetadata(ocId: missing.ocId)?.deleted == true)
+            let storedRoot = try #require(manager.itemMetadata(ocId: root.ocId))
+            #expect(!storedRoot.deleted)
+            #expect(storedRoot.syncTime == root.syncTime)
+        }
+
         @Test func aPaginatedListingWhichTombstonesNothingReturnsNoRows() throws {
             let directory = makeDirectory(ocId: "dir", fileName: "Dir")
             try manager.insertForTesting(directory)
             try manager.breakTableForTesting(ItemMetadataRecord.databaseTableName)
 
-            #expect(manager.deleteChildrenNotListed(of: directory.serverUrl + "/" + directory.fileName, account: account.ncKitAccount, since: Date()) == nil)
+            #expect(manager.deleteChildrenNotListed(of: directory.serverUrl + "/" + directory.fileName, since: Date()) == nil)
         }
 
         @Test func aMissingChildIsReportedUntilItsDeletionIsAcknowledged() throws {

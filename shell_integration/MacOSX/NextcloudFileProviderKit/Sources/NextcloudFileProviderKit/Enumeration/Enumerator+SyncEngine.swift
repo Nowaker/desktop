@@ -179,7 +179,6 @@ extension Enumerator {
             )
             let result = Result {
                 try dbManager.reconcileDepth1Read(
-                    account: accountKey,
                     serverUrl: serverUrl,
                     updatedMetadatas: files,
                     keepExistingDownloadState: true,

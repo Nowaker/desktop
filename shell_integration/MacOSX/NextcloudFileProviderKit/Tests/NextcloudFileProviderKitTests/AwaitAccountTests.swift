@@ -25,6 +25,16 @@ struct AwaitAccountTests {
         return FileProviderExtension(domain: domain)
     }
 
+    private func waitForAccountWaiter(in ext: FileProviderExtension) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + asyncTestTimeout
+        while ext.accountReadyLock.withLock({ ext.accountReadyWaiters.isEmpty }) {
+            try Task.checkCancellation()
+            guard clock.now < deadline else { throw URLError(.timedOut) }
+            await Task.yield()
+        }
+    }
+
     @Test func progressCancellationReleasesTheAccountWaiter() async throws {
         let ext = makeExtension()
         let progress = Progress()

@@ -26,7 +26,7 @@ extension DatabaseTestSuites {
                 #expect(DatabaseSchema.tableNames.count == 8)
                 #expect(try DatabaseSchema.migrator.appliedIdentifiers(db) == ["v1_initial"])
                 #expect(try Int.fetchOne(db, sql: "PRAGMA user_version") == StoreVersion.current)
-                #expect(!itemColumns.contains("path"))
+                #expect(Set(itemColumns).isDisjoint(with: ["account", "urlBase", "user", "userId", "path"]))
                 #expect(identityColumns.contains("accountBinding"))
             }
         }
@@ -263,49 +263,6 @@ extension DatabaseTestSuites {
             let file = DatabaseTestSuites.makeFile(ocId: "file-id", fileName: "file.txt")
             #expect(!manager.saveCreatedFile(file, attempt: attempt))
             #expect(manager.pendingCreateUpload(itemIdentifier: attempt.itemIdentifier)?.attemptIdentifier == attempt.attemptIdentifier)
-        }
-
-        @Test func anUnreadableItemDoesNotPreventFillingMissingAccountDetails() throws {
-            let directory = try #require(manager.databaseURL).deletingLastPathComponent()
-            let domain = UUID().uuidString
-            let url = directory.appendingPathComponent(domain).appendingPathExtension(DatabaseSchema.fileExtension)
-            func itemMissingAccountDetails(ocId: String, fileName: String) -> SendableItemMetadata {
-                var item = DatabaseTestSuites.makeFile(ocId: ocId, fileName: fileName)
-                item.account = ""
-                item.urlBase = ""
-                item.userId = ""
-                return item
-            }
-            let healthy = itemMissingAccountDetails(ocId: "healthy", fileName: "healthy.txt")
-            let damagedName = itemMissingAccountDetails(ocId: "damaged-name", fileName: "old-name.txt")
-            let damagedID = itemMissingAccountDetails(ocId: "damaged-id", fileName: "old-id.txt")
-            let invalidUTF8 = Data([0xff])
-            _ = try FilesDatabaseManager.writeDatabaseWithoutSavedDAVAccountForTesting(
-                at: url,
-                metadata: [healthy, damagedName, damagedID]
-            )
-
-            let legacy = try DatabaseQueue(path: url.path)
-            try legacy.write { db in
-                try db.execute(
-                    sql: "UPDATE itemMetadata SET fileName = ? WHERE ocId = ?",
-                    arguments: [invalidUTF8, damagedName.ocId]
-                )
-                try db.execute(
-                    sql: "UPDATE itemMetadata SET ocId = CAST(? AS TEXT) WHERE ocId = ?",
-                    arguments: [invalidUTF8, damagedID.ocId]
-                )
-            }
-
-            let reopened = try FilesDatabaseManager(
-                account: DatabaseTestSuites.account,
-                databaseDirectory: directory,
-                fileProviderDomainIdentifier: .init(domain),
-                log: FileProviderLogMock()
-            )
-
-            #expect(reopened.itemMetadata(locatedAtRemoteUrl: healthy.remotePath())?.ocId == healthy.ocId)
-            #expect(try reopened.storedParentLocationKeysForTesting(ocId: healthy.ocId)?.parentLocation == "files:")
         }
 
         @Test func aCorruptDatabaseFileIsSetAsideAndReplaced() throws {

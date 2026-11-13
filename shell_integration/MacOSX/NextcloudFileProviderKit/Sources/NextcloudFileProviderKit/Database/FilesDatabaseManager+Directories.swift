@@ -13,7 +13,7 @@ public extension FilesDatabaseManager {
         return read("Could not fetch the items below a directory.", [.url: directoryServerUrl]) { db in
             try ItemMetadataRecord
                 .filter(!ItemMetadataRecord.isFilesRoot && matchesParentDirectoryURL(directoryServerUrl, includingDescendants: true))
-                .fetchRecords(db, logger: logger)
+                .fetchRecords(db, account: account, logger: logger)
                 .map(\.metadata)
         } ?? []
     }
@@ -29,7 +29,7 @@ public extension FilesDatabaseManager {
         return read("Could not fetch the immediate children of a directory.", [.url: directoryServerUrl]) { db in
             try ItemMetadataRecord
                 .filter(!ItemMetadataRecord.isFilesRoot && matchesParentDirectoryURL(directoryServerUrl, includingDescendants: false))
-                .fetchRecords(db, logger: logger)
+                .fetchRecords(db, account: account, logger: logger)
                 .map(\.metadata)
         } ?? []
     }
@@ -49,26 +49,24 @@ public extension FilesDatabaseManager {
                             fileName: String(serverUrl[serverUrl.index(after: slash)...])
                         )
                 )
-                .fetchRecords(db, logger: self.logger)
+                .fetchRecords(db, account: self.account, logger: self.logger)
             return Dictionary(uniqueKeysWithValues: records.map { ($0.ocId, $0.metadata.remotePath()) })
         }
     }
 
     ///
     /// The number of **direct** children of a directory, as vended by `Item.childItemCount`,
-    /// excluding tombstones, other accounts' rows and the container's own row, which for the root
+    /// excluding tombstones and the container's own row, which for the root
     /// carries the same `serverUrl` its children do.
     ///
     func childItemCount(directoryMetadata: SendableItemMetadata) -> Int {
         let directoryServerUrl = directoryMetadata.remotePath()
-        let account = directoryMetadata.account
         let ocId = directoryMetadata.ocId
 
         return read("Could not count the items below a directory.", [.url: directoryServerUrl]) { db in
             try ItemMetadataRecord
                 .filter(
-                    ItemMetadataRecord.Columns.account == account
-                        && ItemMetadataRecord.Columns.deleted == false
+                    ItemMetadataRecord.Columns.deleted == false
                         && ItemMetadataRecord.Columns.ocId != ocId
                         && !ItemMetadataRecord.isFilesRoot
                         && matchesParentDirectoryURL(directoryServerUrl, includingDescendants: false)
@@ -136,12 +134,11 @@ public extension FilesDatabaseManager {
     ///
     /// Identifiers of the files below a directory whose status is below `status`, for example everything which is not part of an upload in progress.
     ///
-    func descendantFileOcIds(underRemotePath remotePath: String, account: String, statusBelow status: Status) -> [String] {
+    func descendantFileOcIds(underRemotePath remotePath: String, statusBelow status: Status) -> [String] {
         read("Could not fetch the files below a directory.", [.url: remotePath]) { db in
             try ItemMetadataRecord
                 .filter(
                     ItemMetadataRecord.Columns.directory == false
-                        && ItemMetadataRecord.Columns.account == account
                         && ItemMetadataRecord.Columns.status < status.rawValue
                         && matchesParentDirectoryURL(remotePath, includingDescendants: true)
                 )
@@ -228,12 +225,11 @@ public extension FilesDatabaseManager {
             let directoryMetadataCopy = directoryMetadata.metadata
             let directoryOcId = directoryMetadata.ocId
             let directoryUrlPath = directoryMetadata.serverUrl + "/" + directoryMetadata.fileName
-            let directoryAccount = directoryMetadata.account
             let directoryEtag = directoryMetadata.etag
 
             if let expectedDirectory {
                 guard directoryMetadataCopy == expectedDirectory,
-                      try !containsPendingUpload(below: directoryUrlPath, account: directoryAccount, in: db)
+                      try !containsPendingUpload(below: directoryUrlPath, in: db)
                 else { return nil }
             }
 
@@ -248,11 +244,8 @@ public extension FilesDatabaseManager {
             var deletedMetadatas: [SendableItemMetadata] = [directoryMetadataCopy]
 
             let results = try ItemMetadataRecord
-                .filter(
-                    ItemMetadataRecord.Columns.account == directoryAccount
-                        && matchesParentDirectoryURL(directoryUrlPath, includingDescendants: true)
-                )
-                .fetchRecords(db, logger: logger)
+                .filter(matchesParentDirectoryURL(directoryUrlPath, includingDescendants: true))
+                .fetchRecords(db, account: account, logger: logger)
 
             // TODO: Parent is deleted even when a child upload is pending. The child will
             // orphan after upload. Follow-up: defer parent deletion or re-parent after upload.
@@ -303,7 +296,6 @@ public extension FilesDatabaseManager {
     /// - Returns: The previous state of the tombstoned rows, or `nil` if the listing is stale, cancelled, or the write fails.
     func deleteChildrenNotListed(
         of directoryServerUrl: String,
-        account: String,
         since listingStart: Date,
         expectedDirectoryOcId: String? = nil,
         isCancelled: @Sendable @escaping () -> Bool = { false }
@@ -316,12 +308,11 @@ public extension FilesDatabaseManager {
             let missing = try ItemMetadataRecord
                 .filter(!ItemMetadataRecord.isFilesRoot)
                 .filter(self.matchesParentDirectoryURL(directoryServerUrl, includingDescendants: false))
-                .filter(ItemMetadataRecord.Columns.account == account)
                 .filter(ItemMetadataRecord.Columns.uploaded == true)
                 .filter(ItemMetadataRecord.Columns.isLockFileOfLocalOrigin == false)
                 .filter(ItemMetadataRecord.Columns.status == Status.normal.rawValue)
                 .filter(ItemMetadataRecord.syncedBefore(listingStart))
-                .fetchRecords(db, logger: logger)
+                .fetchRecords(db, account: self.account, logger: logger)
 
             let deletionTime = Date()
             var deleted: [SendableItemMetadata] = []
@@ -391,10 +382,8 @@ extension FilesDatabaseManager {
         try writer.read { db in
             try checkLiveListingDirectory(ocId: ocId, path: path, in: db)
             let columns = ItemMetadataRecord.Columns.self
-            let paths = account.davResponseForms(of: path).map(\.precomposedStringWithCanonicalMapping)
             let copies = ItemMetadataRecord.filter(
-                columns.account == account.ncKitAccount
-                    && paths.contains(columns.normalizedServerUrl)
+                matchesParentDirectoryURL(path, includingDescendants: false)
                     && columns.status == Status.uploadConflictCopy.rawValue
                     && columns.deleted == false
             )
@@ -405,7 +394,7 @@ extension FilesDatabaseManager {
                 .filter(columns.ocId > lastCopyOcId)
                 .order(columns.ocId)
                 .limit(limit)
-                .fetchRecords(db, logger: logger)
+                .fetchRecords(db, account: self.account, logger: logger)
                 .map(\.metadata)
         }
     }
@@ -498,7 +487,7 @@ extension FilesDatabaseManager {
                     && ItemMetadataRecord.Columns.directory == true
                     && ItemMetadataRecord.Columns.ocId != ocId
             )
-            .fetchRecords(db, logger: logger)
+            .fetchRecords(db, account: self.account, logger: logger)
 
         for occupant in occupants {
             let separator = occupant.deleted ? Self.holdingNameSeparator + Self.holdingNameSeparator : Self.holdingNameSeparator
@@ -524,12 +513,9 @@ extension FilesDatabaseManager {
         let oldItemFilename = directoryMetadata.fileName
         let oldDirectoryServerUrl = oldItemServerUrl + "/" + oldItemFilename
         let newDirectoryServerUrl = newServerUrl + "/" + newFileName
-        let descendants = try ItemMetadataRecord
-            .filter(
-                ItemMetadataRecord.Columns.account == directoryMetadata.account
-                    && matchesParentDirectoryURL(oldDirectoryServerUrl, includingDescendants: true)
-            )
-            .fetchRecords(db, logger: logger)
+        let childItemResults = try ItemMetadataRecord
+            .filter(matchesParentDirectoryURL(oldDirectoryServerUrl, includingDescendants: true))
+            .fetchRecords(db, account: account, logger: logger)
 
         // A deleted folder that stays behind keeps everything below it, so every moved row still has its parent.
         let pathsLeftBehind = includingDeleted ? [] : descendants.filter { $0.deleted && $0.directory }.map { $0.serverUrl + "/" + $0.fileName }
@@ -561,15 +547,9 @@ extension FilesDatabaseManager {
             )
         }
 
-        let destinationAccountKey = account.davRelativePath(forURL: newDirectoryServerUrl) == nil
-            ? directoryMetadata.account
-            : account.ncKitAccount
         return try ItemMetadataRecord
-            .filter(
-                ItemMetadataRecord.Columns.account == destinationAccountKey
-                    && matchesParentDirectoryURL(newDirectoryServerUrl, includingDescendants: true)
-            )
-            .fetchRecords(db, logger: logger)
+            .filter(matchesParentDirectoryURL(newDirectoryServerUrl, includingDescendants: true))
+            .fetchRecords(db, account: account, logger: logger)
             .map(\.metadata)
     }
 }

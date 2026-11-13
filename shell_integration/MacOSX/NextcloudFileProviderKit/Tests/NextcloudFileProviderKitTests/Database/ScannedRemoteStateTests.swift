@@ -145,13 +145,13 @@ extension DatabaseTestSuites {
             stale.downloaded = true
             try manager.insertForTesting(stale)
 
-            #expect(manager.hasMaterialisedItem(of: account) == false, "Neither a trashed, a deleted nor another account's row counts.")
+            #expect(manager.hasMaterialisedItem(below: account.davFilesUrl) == false, "Neither a trashed, a deleted nor another account's row counts.")
 
-            var normalized = DatabaseTestSuites.makeFile(ocId: "normalized", fileName: "kept.txt", serverUrl: account.serverUrl + "/other-root")
+            var normalized = DatabaseTestSuites.makeFile(ocId: "normalized", fileName: "kept.txt", serverUrl: account.davFilesUrl + "/folder")
             normalized.downloaded = true
             try manager.insertForTesting(normalized)
 
-            #expect(manager.hasMaterialisedItem(of: account) == true)
+            #expect(manager.hasMaterialisedItem(below: account.davFilesUrl) == true)
         }
 
         @Test func aRevivedTombstoneOfAReportedRowStaysReported() {
@@ -218,7 +218,7 @@ extension DatabaseTestSuites {
             #expect(manager.scannedRemoteStates() == nil)
             #expect(manager.scannedRemoteStates(ocIds: ["a"]) == nil)
             #expect(manager.hasMaterialisedItem(below: DatabaseTestSuites.account.davFilesUrl + "/a") == nil)
-            #expect(manager.hasMaterialisedItem(of: DatabaseTestSuites.account) == nil)
+            #expect(manager.hasMaterialisedItem(below: DatabaseTestSuites.account.davFilesUrl) == nil)
             #expect(manager.hasExternalStorage(below: DatabaseTestSuites.account.davFilesUrl + "/a") == nil)
             #expect(manager.liveDirectoryOccupies(serverUrl: DatabaseTestSuites.account.davFilesUrl, fileName: "a", otherThan: "x") == nil)
             manager.recordScannedRemoteStates(["a": "b"], forgetting: ["a"])

@@ -42,7 +42,7 @@ extension FilesDatabaseManager {
 
             for metadata in metadatas {
                 guard let row = try Row.fetchOne(db, sql: Self.storedStateSQL, arguments: [metadata.ocId]),
-                      let stored = ItemMetadataRecord.decode(row, logger: logger)
+                      let stored = ItemMetadataRecord.decode(row, account: self.account, logger: logger)
                 else {
                     continue
                 }
@@ -113,7 +113,7 @@ extension FilesDatabaseManager {
             for chunk in elements.map({ $0[keyPath: metadata].ocId }).chunked(into: Self.inClauseChunkSize) {
                 let records = try ItemMetadataRecord
                     .filter(chunk.contains(ItemMetadataRecord.Columns.ocId) && ItemMetadataRecord.reportedRevisionColumn != nil)
-                    .fetchRecords(db, logger: logger)
+                    .fetchRecords(db, account: self.account, logger: logger)
 
                 for record in records {
                     marked[record.ocId] = record
