@@ -492,7 +492,7 @@ extension FilesDatabaseManager {
 
     private func parkDirectories(at parent: DAVPath, fileName: String, otherThan ocId: String, in db: Database) throws {
         let matchesLocation = ItemMetadataRecord.matchesStoredParentLocationAndFileName(parent: parent, fileName: fileName)
-        guard try ItemMetadataRecord.filter(key: ocId).filter(matchesLocation).fetchCount(db) == 0 else {
+        guard try ItemMetadataRecord.filter(key: ocId).filter(matchesLocation).isEmpty(db) else {
             return
         }
 

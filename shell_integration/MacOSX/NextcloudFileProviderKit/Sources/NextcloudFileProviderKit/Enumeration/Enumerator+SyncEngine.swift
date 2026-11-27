@@ -142,7 +142,7 @@ extension Enumerator {
         let convertedDirectory = await files.toSendableDirectoryMetadata(requestedDirectoryURL: serverUrl)
         signposter.endInterval("ConvertDirectoryMetadata", convDirState)
 
-        guard var (directory, _, files) = convertedDirectory else {
+        guard let (directory, _, children) = convertedDirectory else {
             logger.error("Failed to convert array of NKFile to directory and files metadata objects!")
             return (nil, nil, .invalidData)
         }
@@ -153,6 +153,7 @@ extension Enumerator {
             return (nil, nil, .invalidData)
         }
 
+        var directory = directory
         // Both database calls run off the cooperative pool: see `FilesDatabaseManager.perform(_:)`.
         let directoryOcId = directory.ocId
         if let existingMetadata = await dbManager.perform({ $0.itemMetadata(ocId: directoryOcId) }) {
@@ -166,21 +167,21 @@ extension Enumerator {
             directory.visitedDirectory = true
         }
 
-        files.insert(directory, at: 0)
+        let listingMetadata = [directory] + children
 
         guard !isCancelled() else { return (nil, nil, .cancelled) }
-        let (result, batchElapsed) = await dbManager.perform { [files] dbManager in
+        let (result, batchElapsed) = await dbManager.perform { dbManager in
             let batchClock = ContinuousClock()
             let batchStart = batchClock.now
             let batchWriteState = signposter.beginInterval(
                 "Depth1BatchWrite",
                 id: signposter.makeSignpostID(),
-                "serverUrl=\(serverUrl, privacy: .public) items=\(files.count)"
+                "serverUrl=\(serverUrl, privacy: .public) items=\(listingMetadata.count)"
             )
             let result = Result {
                 try dbManager.reconcileDepth1Read(
                     serverUrl: serverUrl,
-                    updatedMetadatas: files,
+                    updatedMetadatas: listingMetadata,
                     keepExistingDownloadState: true,
                     preserveDeletedTarget: preserveDeletedTarget,
                     recordVisit: recordVisit,
@@ -201,9 +202,9 @@ extension Enumerator {
         // enumeration bottleneck: its per-item logical-dedup scans are O(N²) over a flat folder. Log its
         // wall-clock + items/sec so the effect of the normalizedFileName index is visible in the JSONL
         // (the `Depth1BatchWrite` signpost shows the same in Instruments).
-        let batchRate = batchElapsed.fpSeconds > 0 ? Double(files.count) / batchElapsed.fpSeconds : 0
+        let batchRate = batchElapsed.fpSeconds > 0 ? Double(listingMetadata.count) / batchElapsed.fpSeconds : 0
         logger.performance(
-            "PERF Depth1BatchWrite items=\(files.count) write_s=\(batchElapsed.fpSeconds) items_per_s=\(batchRate)",
+            "PERF Depth1BatchWrite items=\(listingMetadata.count) write_s=\(batchElapsed.fpSeconds) items_per_s=\(batchRate)",
             [.url: serverUrl]
         )
 
@@ -431,10 +432,11 @@ extension Enumerator {
             logger.error("Read of URL did fail.", [.error: error, .url: serverUrl])
             // A 404 at the account's Files root means the domain could not be read. Let Finder retry.
             if error.isNotFoundError,
-               account.davPath(forURL: serverUrl)?.isFilesRoot == true {
+               account.davPath(forURL: serverUrl)?.isFilesRoot == true
+            {
                 return RemoteReadResult(error: .invalidData)
             }
-            return RemoteReadResult(error: error)
+            return await resultForCurrentDAVAccount(RemoteReadResult(error: error))
         }
 
         guard let data else {
@@ -485,20 +487,24 @@ extension Enumerator {
             return RemoteReadResult(metadatas: [], nextPage: nextPage, entriesListed: pageSettings == nil ? nil : 0)
         }
 
-        func finishTargetRead(_ received: SendableItemMetadata) async -> RemoteReadResult {
+        func finishTargetRead(_ metadata: SendableItemMetadata) async -> RemoteReadResult {
             do {
-                let (metadata, changes) = try await dbManager.reconcileItemMetadataFromRemoteRead(
-                    received,
+                let (saved, changes) = try await dbManager.reconcileItemMetadataFromRemoteRead(
+                    metadata,
+                    requestedURL: serverUrl,
                     readStartedAt: readStartedAt,
                     isCancelled: readIsCancelled
                 )
-                return await resultForCurrentDAVAccount(RemoteReadResult(metadatas: [metadata], changes: changes, nextPage: nextPage))
+                return await resultForCurrentDAVAccount(RemoteReadResult(metadatas: [saved], changes: changes, nextPage: nextPage))
             } catch is CancellationError {
                 return RemoteReadResult(error: .cancelled)
+            } catch let error as NSFileProviderError where error.code == .cannotSynchronize {
+                return await resultForCurrentDAVAccount(RemoteReadResult(error: .metadataDatabaseWriteFailed))
             } catch let error as NKError {
                 return RemoteReadResult(error: error)
             } catch {
-                logger.error("Could not reconcile remote item metadata.", [.item: received.ocId, .error: error])
+                guard !readIsCancelled() else { return RemoteReadResult(error: .cancelled) }
+                logger.error("Could not persist remote item metadata.", [.item: metadata.ocId, .error: error])
                 return RemoteReadResult(error: .metadataDatabaseWriteFailed)
             }
         }
@@ -615,11 +621,16 @@ extension Enumerator {
                 guard let stored = storedByOcId[listed.ocId],
                       stored.directory,
                       !stored.deleted,
+                      !stored.isFilesRoot,
                       !stored.isTrashed,
                       !stored.isAtHoldingPath,
-                      stored.serverUrl.precomposedStringWithCanonicalMapping != listed.serverUrl.precomposedStringWithCanonicalMapping,
-                      stored.serverUrl == account.davFilesUrl || manager.parentDirectoryMetadataForItem(stored).map({ !$0.deleted }) == true
-                else { return nil }
+                      !account.hasSameDAVPath(stored.serverUrl, listed.serverUrl),
+                      (account.davPath(forURL: stored.serverUrl)?.isFilesRoot == true
+                          || manager.parentDirectoryMetadataForItem(stored).map({ !$0.deleted }) == true)
+                else {
+                    return nil
+                }
+
                 return stored
             }
             return (candidates, unstored)
@@ -674,6 +685,7 @@ extension Enumerator {
             at: checkedPath,
             depth: checksSingleFolder ? .target : .targetAndDirectChildren,
             account: account,
+            sourceMetadata: storedDirectories.first,
             remoteInterface: remoteInterface,
             taskHandler: taskHandler
         )
@@ -735,9 +747,14 @@ extension Enumerator {
         at remotePath: String,
         depth: EnumerateDepth,
         account: Account,
+        sourceMetadata: SendableItemMetadata? = nil,
         remoteInterface: RemoteInterface,
         taskHandler: @Sendable @escaping (URLSessionTask) -> Void = { _ in }
     ) async -> (ocIds: Set<String>, error: NKError) {
+        guard account.davReadPath(for: remotePath, sourceMetadata: sourceMetadata) != nil else {
+            return ([], .invalidData)
+        }
+
         let (_, files, _, error) = await remoteInterface.enumerate(
             remotePath: remotePath,
             depth: depth,

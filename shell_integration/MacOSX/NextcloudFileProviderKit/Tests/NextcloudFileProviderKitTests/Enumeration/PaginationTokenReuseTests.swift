@@ -72,7 +72,6 @@ struct PaginationTokenReuseTests {
     ) throws -> MockEnumerationObserver {
         try MockEnumerationObserver(enumerator: Enumerator(
             enumeratedItemIdentifier: NSFileProviderItemIdentifier(folder.identifier),
-            account: account,
             remoteInterface: remote ?? remoteInterface,
             dbManager: manager,
             pageSize: Self.pageSize,
@@ -174,7 +173,6 @@ struct PaginationTokenReuseTests {
 
             let workingSet = try Enumerator(
                 enumeratedItemIdentifier: .workingSet,
-                account: account,
                 remoteInterface: remote,
                 dbManager: manager,
                 log: FileProviderLogMock()

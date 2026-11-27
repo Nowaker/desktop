@@ -1944,7 +1944,8 @@ final class EnumeratorTests: NextcloudFileProviderKitTestCase {
                 let result = await Enumerator.readServerUrl(
                     remoteItemA.remotePath,
                     remoteInterface: remote,
-                    dbManager: Self.dbManager, log: FileProviderLogMock()
+                    dbManager: Self.dbManager,
+                    log: FileProviderLogMock()
                 )
 
                 XCTAssertNil(result.error)
@@ -1959,7 +1960,7 @@ final class EnumeratorTests: NextcloudFileProviderKitTestCase {
                 XCTAssertEqual(metadata.downloaded, storedValue)
                 XCTAssertEqual(metadata.keepDownloaded, storedValue)
                 XCTAssertFalse(metadata.visitedDirectory)
-                XCTAssertEqual(metadata.lockToken, existing.lockToken)
+                XCTAssertNil(metadata.lockToken)
                 XCTAssertEqual(metadata.fileProviderContentVersion, unchangedEtag ? storedVersion : nil)
                 XCTAssertEqual(metadata.etag, remoteItemA.versionIdentifier)
                 XCTAssertEqual(metadata.remotePath(), remoteItemA.remotePath)
@@ -1980,7 +1981,9 @@ final class EnumeratorTests: NextcloudFileProviderKitTestCase {
             let result = await Enumerator.readServerUrl(
                 remoteItemA.remotePath,
                 remoteInterface: remote,
-                dbManager: Self.dbManager, depth: .target, log: FileProviderLogMock()
+                dbManager: Self.dbManager,
+                depth: .target,
+                log: FileProviderLogMock()
             )
 
             XCTAssertNil(result.error)
@@ -2035,7 +2038,9 @@ final class EnumeratorTests: NextcloudFileProviderKitTestCase {
             let result = await Enumerator.readServerUrl(
                 remoteFolder.remotePath,
                 remoteInterface: remote,
-                dbManager: Self.dbManager, depth: .target, log: FileProviderLogMock()
+                dbManager: Self.dbManager,
+                depth: .target,
+                log: FileProviderLogMock()
             )
 
             XCTAssertNil(result.error)
@@ -2079,7 +2084,9 @@ final class EnumeratorTests: NextcloudFileProviderKitTestCase {
             let result = await Enumerator.readServerUrl(
                 remoteFolder.remotePath,
                 remoteInterface: remote,
-                dbManager: Self.dbManager, depth: .target, log: FileProviderLogMock()
+                dbManager: Self.dbManager,
+                depth: .target,
+                log: FileProviderLogMock()
             )
 
             XCTAssertNil(result.error)

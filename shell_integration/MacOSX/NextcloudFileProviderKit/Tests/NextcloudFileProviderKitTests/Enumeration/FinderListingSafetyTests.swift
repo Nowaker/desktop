@@ -33,7 +33,6 @@ struct FinderListingSafetyTests {
     ) throws -> Enumerator {
         try Enumerator(
             enumeratedItemIdentifier: identifier,
-            account: account,
             remoteInterface: remote,
             dbManager: manager,
             pageSize: pageSize,

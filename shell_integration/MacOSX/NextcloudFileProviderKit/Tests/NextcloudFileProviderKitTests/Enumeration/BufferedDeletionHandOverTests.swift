@@ -47,7 +47,6 @@ struct BufferedDeletionHandOverTests {
 
         let enumerator = try Enumerator(
             enumeratedItemIdentifier: .workingSet,
-            account: account,
             remoteInterface: remoteInterface,
             dbManager: manager,
             log: FileProviderLogMock()

@@ -441,7 +441,6 @@ struct EnumeratedDirectoryReconciliationTests {
         await usePaginatedServer(paginating)
         let enumerator = try Enumerator(
             enumeratedItemIdentifier: NSFileProviderItemIdentifier(folder.identifier),
-            account: account,
             remoteInterface: paginating,
             dbManager: manager,
             pageSize: 3,

@@ -101,6 +101,7 @@ extension Enumerator {
                         at: itemMetadata.serverUrl,
                         depth: .targetAndDirectChildren,
                         account: account,
+                        sourceMetadata: itemMetadata,
                         remoteInterface: remoteInterface,
                         taskHandler: { operation?.registerReadTask($0) }
                     )
@@ -111,6 +112,11 @@ extension Enumerator {
                     }
 
                     guard parentError == .success, !parentListing.contains(itemMetadata.ocId) else {
+                        if let error = beginEnumerationDelivery(staleAccountError: .syncAnchorExpired) {
+                            observer.finishEnumeratingWithError(error)
+                            return
+                        }
+                        defer { operation?.finish() }
                         logger.info("Not deleting an item whose parent could not confirm the deletion.", [.item: itemMetadata.ocId, .url: readPath, .error: parentError])
                         observer.finishEnumeratingChanges(upTo: anchor, moreComing: false)
                         return
@@ -121,6 +127,11 @@ extension Enumerator {
                             ocId: itemMetadata.ocId,
                             preservingPendingUploadsFor: itemMetadata
                         ) != nil else {
+                            if let error = beginEnumerationDelivery(staleAccountError: .syncAnchorExpired) {
+                                observer.finishEnumeratingWithError(error)
+                                return
+                            }
+                            defer { operation?.finish() }
                             observer.finishEnumeratingChanges(upTo: anchor, moreComing: false)
                             return
                         }

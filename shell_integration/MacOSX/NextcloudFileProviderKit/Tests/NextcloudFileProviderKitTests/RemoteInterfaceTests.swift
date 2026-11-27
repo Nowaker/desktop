@@ -120,7 +120,7 @@ struct RemoteInterfaceExtensionTests {
                 },
                 stop: { _ in }
             )
-            let result = await kit.tryAuthenticationAttempt(
+            let result = await kit.validateDAVCredentials(
                 account: account,
                 sessionKey: sessionKey,
                 options: .init(checkInterceptor: false)

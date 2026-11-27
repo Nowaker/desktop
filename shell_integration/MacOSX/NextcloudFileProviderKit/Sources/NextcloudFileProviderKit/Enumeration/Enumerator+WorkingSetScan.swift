@@ -341,6 +341,10 @@ extension Enumerator {
         readLimiter: ScanReadLimiter,
         state: inout WorkingSetScanState
     ) async -> Bool {
+        let operation = SyncOperations.Operation.current
+        let isCancelled = { Task.isCancelled || operation?.isStopped == true }
+        guard !isCancelled() else { return false }
+
         // Past the deadline only the chain of first directories down from the root is still read, so every pass
         // completes one chain; everything else waits for the next pass. The chain up to here keeps no reconciled state, so the
         // next pass descends to this point again and skips what this one completed. The budget is checked before
@@ -386,12 +390,12 @@ extension Enumerator {
         var readResult = await readListing()
         await readLimiter.release()
         let firstReadWasStale = readResult.error == .staleRemoteRead
-        if firstReadWasStale, !Task.isCancelled {
+        if firstReadWasStale, !isCancelled() {
             // A sibling may have tombstoned a moved file since this listing started.
             // A fresh snapshot can revive that identity before the pass reports a deletion.
             if ContinuousClock.now < state.deadline {
                 await readLimiter.acquire()
-                if !Task.isCancelled, ContinuousClock.now < state.deadline {
+                if !isCancelled(), ContinuousClock.now < state.deadline {
                     readResult = await readListing()
                 }
                 await readLimiter.release()
@@ -400,6 +404,8 @@ extension Enumerator {
                 state.stoppedAtDeadline = true
             }
         }
+
+        guard !isCancelled() else { return false }
 
         if readResult.error?.errorCode == 404, !isRoot {
             // The parent listed the directory in this pass, so the answer is not taken for a deletion: the next pass lists the parent again, which settles whether the directory is gone.

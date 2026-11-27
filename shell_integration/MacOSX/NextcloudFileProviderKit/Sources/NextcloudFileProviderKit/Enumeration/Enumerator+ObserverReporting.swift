@@ -56,7 +56,7 @@ extension Enumerator {
                     account: account,
                     remoteInterface: remoteInterface,
                     dbManager: dbManager,
-                    log: self.logger.log
+                    log: logger.log
                 )
                 signposter.endInterval("ToFileProviderItems", toItemsState)
 
@@ -269,7 +269,7 @@ extension Enumerator {
                 return
             }
             do {
-                let convertedItems = try await updated.toFileProviderItems(account: account, remoteInterface: remoteInterface, dbManager: dbManager, log: self.logger.log)
+                let convertedItems = try await updated.toFileProviderItems(account: account, remoteInterface: remoteInterface, dbManager: dbManager, log: logger.log)
 
                 await MainActor.run {
                     if let error = beginEnumerationDelivery(staleAccountError: .syncAnchorExpired) {

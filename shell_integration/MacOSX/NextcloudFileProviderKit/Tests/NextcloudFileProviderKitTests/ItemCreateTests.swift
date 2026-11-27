@@ -177,7 +177,6 @@ final class ItemCreateTests: NextcloudFileProviderKitTestCase {
         if cachedItemIdentifier == nil, remoteLookupError == nil {
             let enumerator = try Enumerator(
                 enumeratedItemIdentifier: .rootContainer,
-                account: Self.account,
                 remoteInterface: remoteInterface,
                 dbManager: Self.dbManager,
                 log: FileProviderLogMock()

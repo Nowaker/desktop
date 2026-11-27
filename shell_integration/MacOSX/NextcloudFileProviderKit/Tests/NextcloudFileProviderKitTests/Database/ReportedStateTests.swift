@@ -256,7 +256,6 @@ extension DatabaseTestSuites {
 
             let enumerator = try Enumerator(
                 enumeratedItemIdentifier: .init(folder.identifier),
-                account: account,
                 remoteInterface: MockRemoteInterface(account: account, rootItem: rootItem),
                 dbManager: manager,
                 log: FileProviderLogMock()
@@ -325,7 +324,6 @@ extension DatabaseTestSuites {
 
             let enumerator = try Enumerator(
                 enumeratedItemIdentifier: .workingSet,
-                account: account,
                 remoteInterface: MockRemoteInterface(account: account, rootItem: rootItem),
                 dbManager: manager,
                 log: FileProviderLogMock()

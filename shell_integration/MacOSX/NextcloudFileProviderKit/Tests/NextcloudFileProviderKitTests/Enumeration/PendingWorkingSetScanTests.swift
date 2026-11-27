@@ -168,7 +168,6 @@ struct PendingWorkingSetScanTests {
         let remote = MockRemoteInterface(account: account, rootItem: root)
         let enumerator = try Enumerator(
             enumeratedItemIdentifier: .init(folder.identifier),
-            account: account,
             remoteInterface: remote,
             dbManager: manager,
             log: FileProviderLogMock()
@@ -326,7 +325,6 @@ struct PendingWorkingSetScanTests {
             remote.pagination = true
             let enumerator = try Enumerator(
                 enumeratedItemIdentifier: .init(folder.identifier),
-                account: account,
                 remoteInterface: remote,
                 dbManager: manager,
                 pageSize: 2,
@@ -393,7 +391,6 @@ struct PendingWorkingSetScanTests {
     private func changeObserver(manager: FilesDatabaseManager, remote: MockRemoteInterface) throws -> MockChangeObserver {
         let enumerator = try Enumerator(
             enumeratedItemIdentifier: .workingSet,
-            account: account,
             remoteInterface: remote,
             dbManager: manager,
             log: FileProviderLogMock()
