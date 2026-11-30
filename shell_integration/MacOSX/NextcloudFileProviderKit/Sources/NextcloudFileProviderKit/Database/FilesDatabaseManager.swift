@@ -2228,103 +2228,85 @@ public final class FilesDatabaseManager: Sendable {
         existingLocationOnly: Bool = false,
         isCancelled: @Sendable @escaping () -> Bool
     ) async throws -> (metadata: SendableItemMetadata, changes: ChangeSet) {
-        let prepared = OSAllocatedUnfairLock<(metadata: SendableItemMetadata, changes: ChangeSet)?>(initialState: nil)
-        do {
-            return try await write(durability: .full) { db in
-                guard !isCancelled() else { throw CancellationError() }
+        try await write(durability: .full) { db in
+            guard !isCancelled() else { throw CancellationError() }
 
-                if try self.localTransferOccupyingLocation(of: received, in: db) != nil {
+            if try self.localTransferOccupyingLocation(of: received, in: db) != nil {
+                throw NKError.staleRemoteRead
+            }
+            let existing = try self.itemMetadata(ocId: received.ocId, in: db)
+            if let existing, existing.isPendingConflictCopy, !existing.deleted {
+                throw NKError.staleRemoteRead
+            }
+            if existingLocationOnly {
+                guard let existing,
+                      !existing.deleted,
+                      !existing.directory,
+                      existing.downloaded,
+                      self.canRefreshFromListing(existing, readStartedAt: readStartedAt),
+                      existing.hasSameLocation(as: received)
+                else { throw NKError.staleRemoteRead }
+            }
+            if !received.directory, existing?.deleted != false {
+                let claimedCopyIds = try self.claimedConflictCopyOcIds(in: db)
+                if claimedCopyIds.contains(received.ocId) {
                     throw NKError.staleRemoteRead
                 }
-                let existing = try self.itemMetadata(ocId: received.ocId, in: db)
-                if let existing, existing.isPendingConflictCopy, !existing.deleted {
-                    throw NKError.staleRemoteRead
-                }
-                if existingLocationOnly {
-                    guard let existing,
-                          !existing.deleted,
-                          !existing.directory,
-                          existing.downloaded,
-                          self.canRefreshFromListing(existing, readStartedAt: readStartedAt),
-                          existing.hasSameLocation(as: received)
-                    else { throw NKError.staleRemoteRead }
-                }
-                if !received.directory, existing?.deleted != false {
-                    let claimedCopyIds = try self.claimedConflictCopyOcIds(in: db)
-                    if claimedCopyIds.contains(received.ocId) {
-                        throw NKError.staleRemoteRead
-                    }
-                }
+            }
 
-                let metadata: SendableItemMetadata
-                let changes: ChangeSet
-                if let existing {
-                    let relocated = self.relocatedFailedUpload(existing, to: received, readStartedAt: readStartedAt)
-                    if existing.hasPendingUpload {
-                        guard self.account.hasSameDAVPath(received.remotePath(), requestedURL) else {
-                            throw NKError.invalidData
-                        }
-                        if relocated == nil {
-                            guard existing.directory == received.directory,
-                                  self.hasSameListingLocation(existing, received)
-                            else { throw NKError.invalidData }
-                            return (existing.metadata, ChangeSet())
-                        }
+            let metadata: SendableItemMetadata
+            let changes: ChangeSet
+            if let existing {
+                let relocated = self.relocatedFailedUpload(existing, to: received, readStartedAt: readStartedAt)
+                if existing.hasPendingUpload {
+                    guard self.account.hasSameDAVPath(received.remotePath(), requestedURL) else {
+                        throw NKError.invalidData
                     }
-                    // An upload or lock change can finish while PROPFIND is in flight.
-                    guard existing.syncTime <= readStartedAt else {
-                        throw NKError.staleRemoteRead
-                    }
-                    if existingLocationOnly,
-                       existing.uploadRecovery?.conflictNeedsRefresh != true,
-                       existing.isInSameDatabaseStoreableRemoteState(received)
-                    {
+                    if relocated == nil {
+                        guard existing.directory == received.directory,
+                              self.hasSameListingLocation(existing, received)
+                        else { throw NKError.invalidData }
                         return (existing.metadata, ChangeSet())
                     }
-                    var refreshed = relocated ?? existing.mergingRemoteMetadata(
-                        received,
-                        preserveVisitedDirectory: true,
-                        preserveDownloadState: true,
-                        lock: self.hasSameListingLocation(existing, received) ? .preserveLocal : .clear
-                    )
-                    if existingLocationOnly, existing.isDownload {
-                        refreshed.status = existing.status
-                    }
-                    refreshed.keepPermissionsListedByParent(from: existing)
-                    metadata = refreshed
-                    changes = ChangeSet(updated: [metadata])
-                } else {
-                    var newMetadata = received
-                    newMetadata.keepDownloaded = try self.inheritedKeepDownloaded(for: received, in: db)
-                    metadata = newMetadata
-                    changes = ChangeSet(created: [metadata])
                 }
+                // An upload or lock change can finish while PROPFIND is in flight.
+                guard existing.syncTime <= readStartedAt else {
+                    throw NKError.staleRemoteRead
+                }
+                if existingLocationOnly,
+                   existing.uploadRecovery?.conflictNeedsRefresh != true,
+                   existing.isInSameDatabaseStoreableRemoteState(received)
+                {
+                    return (existing.metadata, ChangeSet())
+                }
+                var refreshed = relocated ?? existing.mergingRemoteMetadata(
+                    received,
+                    preserveVisitedDirectory: true,
+                    preserveDownloadState: true,
+                    lock: self.hasSameListingLocation(existing, received) ? .preserveLocal : .clear
+                )
+                if existingLocationOnly, existing.isDownload {
+                    refreshed.status = existing.status
+                }
+                refreshed.keepPermissionsListedByParent(from: existing)
+                metadata = refreshed
+                changes = ChangeSet(updated: [metadata])
+            } else {
+                var newMetadata = received
+                newMetadata.keepDownloaded = try self.inheritedKeepDownloaded(for: received, in: db)
+                metadata = newMetadata
+                changes = ChangeSet(created: [metadata])
+            }
 
-                if existingLocationOnly {
-                    try ItemMetadataRecord(metadata, domainAccount: self.account).upsertRow(db)
-                } else {
-                    // File Provider can retry a failed upload at the reported address once it is persisted.
-                    if !metadata.hasPendingUpload {
-                        prepared.withLock { $0 = (metadata, changes) }
-                    }
-                    _ = try self.placeDirectory(metadata, in: db)
-                    try self.insertItemMetadata(metadata, in: db)
-                }
-                // Progress can be cancelled before its handler cancels the Swift task.
-                guard !isCancelled() else { throw CancellationError() }
-                return (metadata, changes)
+            if existingLocationOnly {
+                try ItemMetadataRecord(metadata, domainAccount: self.account).upsertRow(db)
+            } else {
+                _ = try self.placeDirectory(metadata, in: db)
+                try self.insertItemMetadata(metadata, in: db)
             }
-        } catch {
-            if error is CancellationError || isCancelled() {
-                throw CancellationError()
-            }
-            guard !wasInvalidatedByDAVAccountChange,
-                  SyncOperations.Operation.current?.isStopped != true,
-                  let prepared = prepared.withLock({ $0 })
-            else { throw error }
-            // A single-item lookup can still return the reconciled result if caching fails.
-            self.logger.error("Could not persist remote item metadata.", [.item: received.ocId, .error: error])
-            return prepared
+            // Progress can be cancelled before its handler cancels the Swift task.
+            guard !isCancelled() else { throw CancellationError() }
+            return (metadata, changes)
         }
     }
 

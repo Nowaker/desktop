@@ -469,6 +469,12 @@ extension NextcloudKit: RemoteInterface {
             return .authenticationError
         }
 
-        return root.matchesRequestedDirectoryURL(account.davFilesUrl) ? .success : .authenticationError
+        // NextcloudKit supplies the parsed parent path for an ordinary child with the placeholder name.
+        let rootURL = if root.fileName == nkCommonInstance.rootFileName, root.serverUrl.hasSuffix(root.path + account.id) {
+            root.serverUrl
+        } else {
+            root.serverUrl + "/" + root.fileName
+        }
+        return account.hasSameDAVPath(rootURL, account.davFilesUrl) ? .success : .authenticationError
     }
 }
