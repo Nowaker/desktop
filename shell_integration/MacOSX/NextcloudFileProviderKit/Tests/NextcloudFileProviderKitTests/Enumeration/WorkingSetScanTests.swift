@@ -115,7 +115,7 @@ struct WorkingSetScanTests {
     ) async throws -> Pass {
         recorder.reset()
         let enumerator = try Enumerator(
-            enumeratedItemIdentifier: .workingSet, account: account, remoteInterface: remoteInterface, dbManager: manager,
+            enumeratedItemIdentifier: .workingSet, remoteInterface: remoteInterface, dbManager: manager,
             scanLimits: limits, changeNotificationInterface: signals.map { signals in MockChangeNotificationInterface { signals.increment() } },
             log: FileProviderLogMock()
         )
@@ -419,7 +419,7 @@ struct WorkingSetScanTests {
         rootItem.removeChild(a)
         // The scan alone, without delivery, is what a crash between the two leaves behind.
         let enumerator = try Enumerator(
-            enumeratedItemIdentifier: .workingSet, account: account, remoteInterface: remoteInterface, dbManager: manager, log: FileProviderLogMock()
+            enumeratedItemIdentifier: .workingSet, remoteInterface: remoteInterface, dbManager: manager, log: FileProviderLogMock()
         )
         let scanned = await enumerator.scanMaterialisedItemsForRemoteChanges()
 
@@ -475,7 +475,7 @@ struct WorkingSetScanTests {
         rootItem.bumpVersion()
         // The scan alone, so the local derivation of a lost batch is checked too.
         let enumerator = try Enumerator(
-            enumeratedItemIdentifier: .workingSet, account: account, remoteInterface: remoteInterface, dbManager: manager, log: FileProviderLogMock()
+            enumeratedItemIdentifier: .workingSet, remoteInterface: remoteInterface, dbManager: manager, log: FileProviderLogMock()
         )
         let scanned = await enumerator.scanMaterialisedItemsForRemoteChanges()
 
@@ -1252,11 +1252,11 @@ struct WorkingSetScanTests {
         let signals = SignalCount()
         let limits = WorkingSetScanLimits(listingBudget: .zero, resumeDelay: .zero)
         let first = try Enumerator(
-            enumeratedItemIdentifier: .workingSet, account: account, remoteInterface: remoteInterface, dbManager: manager,
+            enumeratedItemIdentifier: .workingSet, remoteInterface: remoteInterface, dbManager: manager,
             scanLimits: limits, log: FileProviderLogMock()
         )
         let replacement = try Enumerator(
-            enumeratedItemIdentifier: .workingSet, account: account, remoteInterface: remoteInterface, dbManager: manager,
+            enumeratedItemIdentifier: .workingSet, remoteInterface: remoteInterface, dbManager: manager,
             scanLimits: limits, changeNotificationInterface: MockChangeNotificationInterface { signals.increment() }, log: FileProviderLogMock()
         )
         let observer = MockChangeObserver(enumerator: first)
@@ -1281,7 +1281,7 @@ struct WorkingSetScanTests {
         let signals = SignalCount()
         recorder.reset()
         let enumerator = try Enumerator(
-            enumeratedItemIdentifier: .workingSet, account: account, remoteInterface: remoteInterface, dbManager: manager,
+            enumeratedItemIdentifier: .workingSet, remoteInterface: remoteInterface, dbManager: manager,
             scanLimits: WorkingSetScanLimits(listingBudget: .zero, resumeDelay: .zero),
             changeNotificationInterface: MockChangeNotificationInterface { signals.increment() }, log: FileProviderLogMock()
         )

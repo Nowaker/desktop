@@ -176,7 +176,10 @@ struct RealmStoreImporterTests {
         #expect(manager.isItemExcludedFromSync(ocId: "excluded"))
         #expect(manager.remoteFileChunks(uploadId: "upload-1")?.map(\.fileName) == ["1", "2"])
         #expect(manager.pendingChunkUploadCleanupIdentifiers() == ["cleanup-1"])
-        #expect(try manager.writer.read { db in try PendingCreateUploadRecord.fetchCount(db) } == 0)
+        let pendingCreates = try await manager.writer.read { db in
+            try PendingCreateUploadRecord.fetchCount(db)
+        }
+        #expect(pendingCreates == 0)
         #expect(try manager.changeDeliverySession(sessionId: "session") == nil)
         #expect(manager.changeDeliveryItems(sessionId: "session", fromSequence: 0, limit: 10)?.isEmpty == true)
 

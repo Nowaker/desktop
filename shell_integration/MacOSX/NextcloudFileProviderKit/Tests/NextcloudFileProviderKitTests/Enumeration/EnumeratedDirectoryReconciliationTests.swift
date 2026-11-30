@@ -75,7 +75,7 @@ struct EnumeratedDirectoryReconciliationTests {
     /// Enumerate a container the way the system does: through its own enumerator, every page.
     private func enumerate(_ item: MockRemoteItem) async throws {
         let enumerator = try Enumerator(
-            enumeratedItemIdentifier: NSFileProviderItemIdentifier(item.identifier), account: account, remoteInterface: remoteInterface,
+            enumeratedItemIdentifier: NSFileProviderItemIdentifier(item.identifier), remoteInterface: remoteInterface,
             dbManager: manager, log: FileProviderLogMock()
         )
         try await MockEnumerationObserver(enumerator: enumerator).enumerateItems()
@@ -91,7 +91,7 @@ struct EnumeratedDirectoryReconciliationTests {
     private func pass(from anchor: NSFileProviderSyncAnchor? = nil) async throws -> Pass {
         recorder.reset()
         let enumerator = try Enumerator(
-            enumeratedItemIdentifier: .workingSet, account: account, remoteInterface: remoteInterface, dbManager: manager, log: FileProviderLogMock()
+            enumeratedItemIdentifier: .workingSet, remoteInterface: remoteInterface, dbManager: manager, log: FileProviderLogMock()
         )
         let observer = MockChangeObserver(enumerator: enumerator)
         try await observer.enumerateChanges(from: anchor ?? Enumerator.syncAnchor(at: Date(timeIntervalSinceNow: -300), storeIdentity: manager.storeIdentity))
@@ -200,7 +200,7 @@ struct EnumeratedDirectoryReconciliationTests {
         try await enumerate(p)
         await usePaginatedServer(paginating)
         let enumerator = try Enumerator(
-            enumeratedItemIdentifier: NSFileProviderItemIdentifier(x.identifier), account: account, remoteInterface: paginating, dbManager: manager,
+            enumeratedItemIdentifier: NSFileProviderItemIdentifier(x.identifier), remoteInterface: paginating, dbManager: manager,
             pageSize: 3, log: FileProviderLogMock()
         )
         let observer = MockEnumerationObserver(enumerator: enumerator)
@@ -289,7 +289,7 @@ struct EnumeratedDirectoryReconciliationTests {
             makeFile("f\(index)", in: folder)
         }
         let rootEnumerator = try Enumerator(
-            enumeratedItemIdentifier: .rootContainer, account: account, remoteInterface: paginating, dbManager: manager, log: FileProviderLogMock()
+            enumeratedItemIdentifier: .rootContainer, remoteInterface: paginating, dbManager: manager, log: FileProviderLogMock()
         )
         try await MockEnumerationObserver(enumerator: rootEnumerator).enumerateItems()
         var gone = DatabaseTestSuites.makeFile(ocId: "gone", fileName: "gone.txt", serverUrl: folder.remotePath, account: account)
@@ -299,7 +299,7 @@ struct EnumeratedDirectoryReconciliationTests {
         manager.addItemMetadata(gone)
         try manager.setItemMetadataWriteFailureForTesting(true, ocId: "gone")
         let enumerator = try Enumerator(
-            enumeratedItemIdentifier: NSFileProviderItemIdentifier(folder.identifier), account: account, remoteInterface: paginating,
+            enumeratedItemIdentifier: NSFileProviderItemIdentifier(folder.identifier), remoteInterface: paginating,
             dbManager: manager, pageSize: 3, log: FileProviderLogMock()
         )
 
@@ -376,11 +376,11 @@ struct EnumeratedDirectoryReconciliationTests {
             makeFile("f\(index)", in: x)
         }
         let rootEnumerator = try Enumerator(
-            enumeratedItemIdentifier: .rootContainer, account: account, remoteInterface: paginating, dbManager: manager, log: FileProviderLogMock()
+            enumeratedItemIdentifier: .rootContainer, remoteInterface: paginating, dbManager: manager, log: FileProviderLogMock()
         )
         try await MockEnumerationObserver(enumerator: rootEnumerator).enumerateItems()
         let enumerator = try Enumerator(
-            enumeratedItemIdentifier: NSFileProviderItemIdentifier(x.identifier), account: account, remoteInterface: paginating,
+            enumeratedItemIdentifier: NSFileProviderItemIdentifier(x.identifier), remoteInterface: paginating,
             dbManager: manager, pageSize: 3, log: FileProviderLogMock()
         )
         let observer = MockEnumerationObserver(enumerator: enumerator)
@@ -412,7 +412,7 @@ struct EnumeratedDirectoryReconciliationTests {
         // The mock serves one paginated listing at a time, so only b is read through the paginating interface; both read the same tree.
         await usePaginatedServer(paginating)
         let enumerator = try Enumerator(
-            enumeratedItemIdentifier: NSFileProviderItemIdentifier(b.identifier), account: account, remoteInterface: paginating, dbManager: manager,
+            enumeratedItemIdentifier: NSFileProviderItemIdentifier(b.identifier), remoteInterface: paginating, dbManager: manager,
             pageSize: 3, log: FileProviderLogMock()
         )
         try await MockEnumerationObserver(enumerator: enumerator).enumerateItemsPage(page: NSFileProviderPage.initialPageSortedByName as NSFileProviderPage)
@@ -488,11 +488,11 @@ struct EnumeratedDirectoryReconciliationTests {
             makeFile("f\(index)", in: folder)
         }
         let rootEnumerator = try Enumerator(
-            enumeratedItemIdentifier: .rootContainer, account: account, remoteInterface: paginating, dbManager: manager, log: FileProviderLogMock()
+            enumeratedItemIdentifier: .rootContainer, remoteInterface: paginating, dbManager: manager, log: FileProviderLogMock()
         )
         try await MockEnumerationObserver(enumerator: rootEnumerator).enumerateItems()
         let enumerator = try Enumerator(
-            enumeratedItemIdentifier: NSFileProviderItemIdentifier(folder.identifier), account: account, remoteInterface: paginating,
+            enumeratedItemIdentifier: NSFileProviderItemIdentifier(folder.identifier), remoteInterface: paginating,
             dbManager: manager, pageSize: 3, log: FileProviderLogMock()
         )
         let observer = MockEnumerationObserver(enumerator: enumerator)

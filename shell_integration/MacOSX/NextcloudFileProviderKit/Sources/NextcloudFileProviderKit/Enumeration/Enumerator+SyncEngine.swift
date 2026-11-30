@@ -98,6 +98,7 @@ extension Enumerator {
         readStartedAt: Date,
         expectedDirectoryOcId: String?,
         persistDeletions: Bool,
+        claimDeliveryBeforeSaving: Bool,
         isCancelled: @Sendable @escaping () -> Bool,
         log: any FileProviderLogging
     ) async -> (
@@ -142,18 +143,18 @@ extension Enumerator {
         let convertedDirectory = await files.toSendableDirectoryMetadata(requestedDirectoryURL: serverUrl)
         signposter.endInterval("ConvertDirectoryMetadata", convDirState)
 
-        guard let (directory, _, children) = convertedDirectory else {
+        guard let (listedDirectory, _, children) = convertedDirectory else {
             logger.error("Failed to convert array of NKFile to directory and files metadata objects!")
             return (nil, nil, .invalidData)
         }
 
         // STORE DATA FOR CURRENTLY SCANNED DIRECTORY
-        guard directory.directory else {
+        guard listedDirectory.directory else {
             logger.error("Expected directory metadata but received file metadata!", [.url: serverUrl])
             return (nil, nil, .invalidData)
         }
 
-        var directory = directory
+        var directory = listedDirectory
         // Both database calls run off the cooperative pool: see `FilesDatabaseManager.perform(_:)`.
         let directoryOcId = directory.ocId
         if let existingMetadata = await dbManager.perform({ $0.itemMetadata(ocId: directoryOcId) }) {
@@ -169,7 +170,10 @@ extension Enumerator {
 
         let listingMetadata = [directory] + children
 
-        guard !isCancelled() else { return (nil, nil, .cancelled) }
+        // Saved container changes must be delivered before a replacement account can take over.
+        guard !isCancelled(),
+              !claimDeliveryBeforeSaving || SyncOperations.Operation.current?.beginDelivery() != false
+        else { return (nil, nil, .cancelled) }
         let (result, batchElapsed) = await dbManager.perform { dbManager in
             let batchClock = ContinuousClock()
             let batchStart = batchClock.now
@@ -326,6 +330,7 @@ extension Enumerator {
         expectedDirectoryOcId: String? = nil,
         fetchingDirectoryContents: Bool = false,
         depth: EnumerateDepth = .targetAndDirectChildren,
+        claimDeliveryBeforeSaving: Bool = false,
         taskHandler: @Sendable @escaping (URLSessionTask) -> Void = { _ in },
         isCancelled: @Sendable @escaping () -> Bool = { Task.isCancelled },
         recordVisit: Bool = true,
@@ -488,6 +493,9 @@ extension Enumerator {
         }
 
         func finishTargetRead(_ metadata: SendableItemMetadata) async -> RemoteReadResult {
+            guard !claimDeliveryBeforeSaving || operation?.beginDelivery() != false else {
+                return RemoteReadResult(error: .cancelled)
+            }
             do {
                 let (saved, changes) = try await dbManager.reconcileItemMetadataFromRemoteRead(
                     metadata,
@@ -557,6 +565,7 @@ extension Enumerator {
                 readStartedAt: readStartedAt,
                 expectedDirectoryOcId: expectedDirectoryOcId,
                 persistDeletions: persistDeletions,
+                claimDeliveryBeforeSaving: claimDeliveryBeforeSaving,
                 isCancelled: readIsCancelled,
                 log: logger.log
             )

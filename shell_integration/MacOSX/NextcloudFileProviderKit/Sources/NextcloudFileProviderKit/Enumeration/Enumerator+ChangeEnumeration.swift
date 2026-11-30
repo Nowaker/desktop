@@ -65,6 +65,7 @@ extension Enumerator {
                 sourceMetadata: currentItem ?? enumeratedItemMetadata,
                 remoteInterface: remoteInterface,
                 dbManager: dbManager,
+                claimDeliveryBeforeSaving: true,
                 log: logger.log
             )
             if let error = enumerationErrorIfStopped(staleAccountError: .syncAnchorExpired) {
@@ -122,20 +123,21 @@ extension Enumerator {
                         return
                     }
 
+                    if let error = beginEnumerationDelivery(staleAccountError: .syncAnchorExpired) {
+                        observer.finishEnumeratingWithError(error)
+                        return
+                    }
                     if itemMetadata.directory {
                         guard dbManager.deleteDirectoryAndSubdirectoriesMetadata(
                             ocId: itemMetadata.ocId,
                             preservingPendingUploadsFor: itemMetadata
                         ) != nil else {
-                            if let error = beginEnumerationDelivery(staleAccountError: .syncAnchorExpired) {
-                                observer.finishEnumeratingWithError(error)
-                                return
-                            }
                             defer { operation?.finish() }
                             observer.finishEnumeratingChanges(upTo: anchor, moreComing: false)
                             return
                         }
                     } else if !dbManager.deleteItemMetadata(ocId: itemMetadata.ocId) {
+                        defer { operation?.finish() }
                         logger.error("Could not record the deletion. Asking File Provider to retry.", [.item: itemMetadata.ocId])
                         observer.finishEnumeratingWithError(NSFileProviderError(.cannotSynchronize))
                         return

@@ -548,11 +548,12 @@ struct DAVPathPersistenceTests {
         manager: FilesDatabaseManager,
         remote: MockRemoteInterface
     ) async -> RemoteReadResult {
-        await Enumerator.readCompleteDirectory(
+        await Enumerator.readServerUrl(
             url,
             remoteInterface: remote,
             dbManager: manager,
             expectedDirectoryOcId: Self.folderId,
+            persistDeletions: false,
             log: log
         )
     }

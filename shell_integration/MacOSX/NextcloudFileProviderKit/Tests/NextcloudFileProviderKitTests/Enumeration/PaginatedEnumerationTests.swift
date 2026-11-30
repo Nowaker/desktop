@@ -71,7 +71,7 @@ struct PaginatedEnumerationTests {
 
     private func makeEnumerator() throws -> Enumerator {
         try Enumerator(
-            enumeratedItemIdentifier: NSFileProviderItemIdentifier(folder.identifier), account: account, remoteInterface: remoteInterface,
+            enumeratedItemIdentifier: NSFileProviderItemIdentifier(folder.identifier), remoteInterface: remoteInterface,
             dbManager: manager, pageSize: Self.pageSize, log: FileProviderLogMock()
         )
     }
@@ -145,7 +145,7 @@ struct PaginatedEnumerationTests {
             #expect(manager.itemMetadata(ocId: ocId) == nil, "The system removed \(ocId) with the folder.")
         }
         let workingSet = try MockEnumerationObserver(enumerator: Enumerator(
-            enumeratedItemIdentifier: .workingSet, account: account, remoteInterface: remoteInterface, dbManager: manager, log: FileProviderLogMock()
+            enumeratedItemIdentifier: .workingSet, remoteInterface: remoteInterface, dbManager: manager, log: FileProviderLogMock()
         ))
         try await workingSet.enumerateItems()
         #expect(workingSet.items.map(\.itemIdentifier.rawValue).contains(folder.identifier), "No row is left without its parent, so the working set lists again.")
@@ -416,7 +416,7 @@ struct PaginatedEnumerationTests {
         seed(folder.children[2].toItemMetadata(account: account))
         // One entry per page, so the first page holds the folder alone and every child is written after the clock was set back.
         let enumerator = try Enumerator(
-            enumeratedItemIdentifier: NSFileProviderItemIdentifier(folder.identifier), account: account, remoteInterface: remoteInterface,
+            enumeratedItemIdentifier: NSFileProviderItemIdentifier(folder.identifier), remoteInterface: remoteInterface,
             dbManager: manager, pageSize: 1, log: FileProviderLogMock()
         )
         let observer = try MockEnumerationObserver(enumerator: enumerator)
@@ -511,7 +511,7 @@ struct PaginatedEnumerationTests {
         gone.downloaded = true
         seed(gone)
         let rootEnumerator = try Enumerator(
-            enumeratedItemIdentifier: .rootContainer, account: account, remoteInterface: remoteInterface, dbManager: manager, log: FileProviderLogMock()
+            enumeratedItemIdentifier: .rootContainer, remoteInterface: remoteInterface, dbManager: manager, log: FileProviderLogMock()
         )
         try await MockEnumerationObserver(enumerator: rootEnumerator).enumerateItems()
         let observer = try MockEnumerationObserver(enumerator: makeEnumerator())
@@ -561,7 +561,7 @@ struct PaginatedEnumerationTests {
         try await MockEnumerationObserver(enumerator: makeEnumerator()).enumerateItems()
         #expect(manager.itemMetadata(ocId: "moving")?.deleted == true, "The old parent no longer lists the folder.")
         let destinationEnumerator = try Enumerator(
-            enumeratedItemIdentifier: NSFileProviderItemIdentifier(destination.identifier), account: account, remoteInterface: remoteInterface,
+            enumeratedItemIdentifier: NSFileProviderItemIdentifier(destination.identifier), remoteInterface: remoteInterface,
             dbManager: manager, pageSize: Self.pageSize, log: FileProviderLogMock()
         )
         try await MockEnumerationObserver(enumerator: destinationEnumerator).enumerateItems()
