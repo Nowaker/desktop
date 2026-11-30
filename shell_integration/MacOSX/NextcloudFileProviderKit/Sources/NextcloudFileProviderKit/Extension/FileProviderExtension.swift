@@ -1086,7 +1086,7 @@ import OSLog
         }
         config.recordAccountAfterDatabaseSetup(account)
         ncKit.appendSession(account: account, userAgent: userAgent)
-        cleanupAbandonedChunks(in: databaseManager)
+        cleanupAbandonedChunkUploads(usingRemoteInterface: ncKit, dbManager: databaseManager, logger: logger)
         publishedDatabaseManager = databaseManager
         createUploadJournalCleanup.setDatabase(databaseManager)
         return nil
@@ -1179,15 +1179,6 @@ import OSLog
             signalFileProviderToRetryUnreachableRequests()
             refreshDeferredMaterializedItems()
         }
-    }
-
-    /// A new file has no metadata until its upload completes, so scan for abandoned chunks before admitting requests.
-    private func cleanupAbandonedChunks(in databaseManager: FilesDatabaseManager) {
-        cleanupAbandonedChunkUploads(
-            usingRemoteInterface: ncKit,
-            dbManager: databaseManager,
-            logger: logger
-        )
     }
 
     private func replaceDAVAccount(
