@@ -1086,6 +1086,7 @@ import OSLog
         }
         config.recordAccountAfterDatabaseSetup(account)
         ncKit.appendSession(account: account, userAgent: userAgent)
+        cleanupAbandonedChunks(in: databaseManager)
         publishedDatabaseManager = databaseManager
         createUploadJournalCleanup.setDatabase(databaseManager)
         return nil
@@ -1178,6 +1179,15 @@ import OSLog
             signalFileProviderToRetryUnreachableRequests()
             refreshDeferredMaterializedItems()
         }
+    }
+
+    /// A new file has no metadata until its upload completes, so scan for abandoned chunks before admitting requests.
+    private func cleanupAbandonedChunks(in databaseManager: FilesDatabaseManager) {
+        cleanupAbandonedChunkUploads(
+            usingRemoteInterface: ncKit,
+            dbManager: databaseManager,
+            logger: logger
+        )
     }
 
     private func replaceDAVAccount(
@@ -1329,14 +1339,6 @@ import OSLog
             }
             refreshDeferredMaterializedItems()
 
-            // TODO: Initial file creation does not persist item metadata until the upload succeeds.
-            // If the extension restarts while that upload is still in progress, startup cleanup
-            // cannot distinguish its chunks from an abandoned upload and may remove them.
-            cleanupAbandonedChunkUploads(
-                usingRemoteInterface: ncKit,
-                dbManager: databaseManager,
-                logger: logger
-            )
             ncKit.setup(groupIdentifier: Bundle.main.bundleIdentifier)
             signalAccountReady()
             signalEnumeratorAfterAccountSetup()
