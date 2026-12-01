@@ -369,33 +369,28 @@ final class EnumeratorTests: NextcloudFileProviderKitTestCase {
         )
     }
 
+    private func pagedChild(_ index: Int) -> MockRemoteItem {
+        let name = "pagedChild\(index).txt"
+        let item = MockRemoteItem(
+            identifier: "pagedChild\(index)",
+            name: name,
+            remotePath: remoteFolder.remotePath + "/" + name,
+            account: Self.account.ncKitAccount,
+            username: Self.account.username,
+            userId: Self.account.id,
+            serverUrl: Self.account.serverUrl
+        )
+        item.parent = remoteFolder
+        return item
+    }
+
     func testHandlePagedReadResults() {
         // 1. Arrange
         let dbManager = Self.dbManager
 
         let parentNKFile = remoteFolder.toNKFile()
-        let childrenNKFiles = (0 ..< 5).map { i in
-            MockRemoteItem(
-                identifier: "pagedChild\(i)",
-                name: "pagedChild\(i).txt",
-                remotePath: Self.account.davFilesUrl + "/folder/pagedChild\(i).txt",
-                account: Self.account.ncKitAccount,
-                username: Self.account.username,
-                userId: Self.account.id,
-                serverUrl: Self.account.serverUrl
-            ).toNKFile()
-        }
-        let followUpChildrenNKFiles = (5 ..< 10).map { i in
-            MockRemoteItem(
-                identifier: "pagedChild\(i)",
-                name: "pagedChild\(i).txt",
-                remotePath: Self.account.davFilesUrl + "/folder/pagedChild\(i).txt",
-                account: Self.account.ncKitAccount,
-                username: Self.account.username,
-                userId: Self.account.id,
-                serverUrl: Self.account.serverUrl
-            ).toNKFile()
-        }
+        let childrenNKFiles = (0 ..< 5).map { pagedChild($0).toNKFile() }
+        let followUpChildrenNKFiles = (5 ..< 10).map { pagedChild($0).toNKFile() }
 
         // --- Scenario A: First Page (pageIndex == 0) ---
         // 2. Act
@@ -485,22 +480,13 @@ final class EnumeratorTests: NextcloudFileProviderKitTestCase {
         let pinnedChildren = ["pagedChild0", "pagedChild2"]
         for ocId in pinnedChildren {
             var seeded = SendableItemMetadata(ocId: ocId, fileName: "\(ocId).txt", account: Self.account)
+            seeded.serverUrl = remoteFolder.remotePath
             seeded.keepDownloaded = true
             dbManager.addItemMetadata(seeded)
         }
 
         let parentNKFile = remoteFolder.toNKFile()
-        let childrenNKFiles = (0 ..< 3).map { i in
-            MockRemoteItem(
-                identifier: "pagedChild\(i)",
-                name: "pagedChild\(i).txt",
-                remotePath: Self.account.davFilesUrl + "/folder/pagedChild\(i).txt",
-                account: Self.account.ncKitAccount,
-                username: Self.account.username,
-                userId: Self.account.id,
-                serverUrl: Self.account.serverUrl
-            ).toNKFile()
-        }
+        let childrenNKFiles = (0 ..< 3).map { pagedChild($0).toNKFile() }
 
         let (returnedMetadatas, error) = Enumerator.handlePagedReadResults(
             files: [parentNKFile] + childrenNKFiles, pageIndex: 0, dbManager: dbManager, log: FileProviderLogMock()
@@ -536,20 +522,11 @@ final class EnumeratorTests: NextcloudFileProviderKitTestCase {
         let dbManager = Self.dbManager
 
         var seeded = SendableItemMetadata(ocId: "pagedChild5", fileName: "pagedChild5.txt", account: Self.account)
+        seeded.serverUrl = remoteFolder.remotePath
         seeded.keepDownloaded = true
         dbManager.addItemMetadata(seeded)
 
-        let followUpChildrenNKFiles = (5 ..< 8).map { i in
-            MockRemoteItem(
-                identifier: "pagedChild\(i)",
-                name: "pagedChild\(i).txt",
-                remotePath: Self.account.davFilesUrl + "/folder/pagedChild\(i).txt",
-                account: Self.account.ncKitAccount,
-                username: Self.account.username,
-                userId: Self.account.id,
-                serverUrl: Self.account.serverUrl
-            ).toNKFile()
-        }
+        let followUpChildrenNKFiles = (5 ..< 8).map { pagedChild($0).toNKFile() }
 
         let (returnedMetadatas, error) = Enumerator.handlePagedReadResults(
             files: followUpChildrenNKFiles, pageIndex: 1, dbManager: dbManager, log: FileProviderLogMock()

@@ -635,7 +635,7 @@ extension Enumerator {
                       !stored.isAtHoldingPath,
                       !account.hasSameDAVPath(stored.serverUrl, listed.serverUrl),
                       (account.davPath(forURL: stored.serverUrl)?.isFilesRoot == true
-                          || manager.parentDirectoryMetadataForItem(stored).map({ !$0.deleted }) == true)
+                          || manager.parentDirectoryMetadataForItem(stored).map { !$0.deleted } == true)
                 else {
                     return nil
                 }

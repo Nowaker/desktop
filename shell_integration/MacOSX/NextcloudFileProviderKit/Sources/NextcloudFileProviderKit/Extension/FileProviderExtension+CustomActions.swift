@@ -14,6 +14,11 @@ extension FileProviderExtension: NSFileProviderCustomAction {
                     return Progress()
                 }
 
+                guard dbManager?.itemMetadataForRemoteAction(itemIdentifier) != nil else {
+                    completionHandler(NSFileProviderError(.cannotSynchronize))
+                    return Progress()
+                }
+
                 Task {
                     // Account setup only needs to wait for the metadata lookup below.
                     let userVisibleURL: URL?

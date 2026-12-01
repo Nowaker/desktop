@@ -193,7 +193,8 @@ struct RemoteInterfaceExtensionTests {
                 let matching = try #require(try destination.get())
                 #expect(matching.metadata.ocId == "file-id")
                 #expect(matching.metadata.etag == "file-etag")
-                #expect(matching.metadata.remotePath() == "https://\(normalizedHost)\(responseParent)/\(fileName)")
+                let expectedRemotePath = account.davFilesUrl + (inSubfolder ? "/Folder" : "") + "/" + fileName
+                #expect(matching.metadata.remotePath().utf8.elementsEqual(expectedRemotePath.utf8))
             }
         }
     }

@@ -7,6 +7,7 @@ import Foundation
 import NextcloudFileProviderKitMocks
 import Testing
 @testable import TestInterface
+import UniformTypeIdentifiers
 
 @Suite("WebDAV mutation destinations")
 struct MutationDestinationTests {
@@ -115,6 +116,7 @@ struct MutationDestinationTests {
                 case .createFolder:
                     var template = DatabaseTestSuites.makeFile(ocId: "local-new-folder", fileName: createdFolderName, account: account)
                     template.directory = true
+                    template.contentType = UTType.directory.identifier
                     return await Item.create(
                         basedOn: item(template, parent: parent),
                         contents: nil,

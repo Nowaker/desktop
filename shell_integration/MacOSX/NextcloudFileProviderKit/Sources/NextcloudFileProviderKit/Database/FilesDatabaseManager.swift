@@ -1536,7 +1536,7 @@ public final class FilesDatabaseManager: Sendable {
             // An omitted child can still belong to this folder until its possible move is confirmed.
             storedListingItemIds.formUnion(retainedChildren)
             let savedItems = try itemMetadatas(ocIds: Array(storedListingItemIds), in: db)
-            let listingParent = listingKey(serverUrl)
+            let listingParent = listingKey(Self.trimListingUrl(serverUrl))
             var storedChildren = savedItems.filter { id, row in
                 storedListingItemIds.contains(id) && !row.deleted && listingKey(row.serverUrl) == listingParent
             }
@@ -1686,25 +1686,24 @@ public final class FilesDatabaseManager: Sendable {
             listedIdsByPath[path] = incoming.ocId
         }
 
-        let canCreateConflictCopy: Bool
-        if let target,
-           !fetchingDirectoryContents,
-           let readStartedAt,
-           target.account == account.ncKitAccount
+        let canCreateConflictCopy: Bool = if let target,
+                                             !fetchingDirectoryContents,
+                                             let readStartedAt,
+                                             target.account == account.ncKitAccount
         {
             if target.isFilesRoot {
-                canCreateConflictCopy = target.hasSameRemotePath(as: self.account.davFilesUrl)
-                    || self.account.matchesDAVResponsePath(parentPath, to: self.account.davFilesUrl, sourceMetadata: target)
+                target.hasSameRemotePath(as: account.davFilesUrl)
+                    || account.matchesDAVResponsePath(parentPath, to: account.davFilesUrl, sourceMetadata: target)
             } else if let cached = existingById[target.ocId] {
-                canCreateConflictCopy = cached.directory
+                cached.directory
                     && !cached.deleted
                     && hasSameListingLocation(cached, target)
                     && cached.syncTime <= readStartedAt
             } else {
-                canCreateConflictCopy = false
+                false
             }
         } else {
-            canCreateConflictCopy = false
+            false
         }
         var reservedNames = Set<String>()
         var copies: [String: SendableItemMetadata] = [:]
@@ -1916,8 +1915,7 @@ public final class FilesDatabaseManager: Sendable {
     }
 
     private func listingKey(_ url: String) -> String {
-        let trimmedURL = Self.trimListingUrl(url)
-        guard let location = account.davPath(forURL: trimmedURL) else { return trimmedURL.precomposedStringWithCanonicalMapping }
+        guard let location = account.davPath(forURL: url) else { return url.precomposedStringWithCanonicalMapping }
         return (location.root.rawValue + ":" + location.path).precomposedStringWithCanonicalMapping
     }
 
@@ -1944,7 +1942,7 @@ public final class FilesDatabaseManager: Sendable {
         status: Status
     ) -> SendableItemMetadata? {
         write("Could not update status for item metadata.", [.item: metadata.ocId, .eTag: metadata.etag, .name: metadata.fileName]) { db -> SendableItemMetadata? in
-            guard var record = try itemMetadata(ocId: metadata.ocId, in: db), !record.deleted else {
+            guard var record = try itemMetadata(ocId: metadata.ocId, in: db) else {
                 logger.debug("Cannot update the status of a missing item.", [.item: metadata.ocId])
                 return nil
             }

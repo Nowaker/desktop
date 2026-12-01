@@ -291,10 +291,10 @@ extension FilesDatabaseManager {
         }
 
         let removable = try ItemMetadataRecord
-            .filter(self.matchesParentDirectoryURL(directory.remotePath(), includingDescendants: true))
+            .filter(matchesParentDirectoryURL(directory.remotePath(), includingDescendants: true))
             .filter(ItemMetadataRecord.Columns.status < Status.inUpload.rawValue)
             .filter(ItemMetadataRecord.Columns.isLockFileOfLocalOrigin == false)
-            .fetchRecords(db, account: self.account, logger: logger)
+            .fetchRecords(db, account: account, logger: logger)
             .filter { !$0.isAtHoldingPath }
             .map(\.ocId)
 

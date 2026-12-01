@@ -232,7 +232,7 @@ extension Enumerator {
                     NSFileProviderError(.pageExpired)
                 } else {
                     readError?.fileProviderError(
-                        handlingNoSuchItemErrorUsingItemIdentifier: self.enumeratedItemIdentifier
+                        handlingNoSuchItemErrorUsingItemIdentifier: enumeratedItemIdentifier
                     ) ?? NSFileProviderError(.cannotSynchronize)
                 }
                 observer.finishEnumeratingWithError(error)

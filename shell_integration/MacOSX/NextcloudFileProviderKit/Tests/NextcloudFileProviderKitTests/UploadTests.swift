@@ -976,9 +976,10 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
         first.respond(status: 207, headers: ["Content-Type": "application/xml"], body: listing(etag: "before"))
         let result = try await testTaskValue(of: read)
         XCTAssertEqual(result.error, .success)
-        var file = try XCTUnwrap(result.files.first).toItemMetadata()
-        XCTAssertNotEqual(file.remotePath(), destination)
-        XCTAssertEqual(file.remotePath(), destination.replacingOccurrences(of: "/instance//", with: "/instance/"))
+        let responseFile = try XCTUnwrap(result.files.first)
+        XCTAssertEqual(responseFile.serverUrl + "/" + responseFile.fileName, destination.replacingOccurrences(of: "/instance//", with: "/instance/"))
+        var file = responseFile.toItemMetadata()
+        XCTAssertEqual(file.remotePath(), destination)
         file.status = Status.uploadError.rawValue
         file.uploaded = false
         manager.addItemMetadata(file)

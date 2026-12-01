@@ -136,74 +136,52 @@ struct LegacyDAVAccountTests {
             password: "new-password"
         )
         let manager = try openDatabase(account: previous)
-        let transfers: [(before: Status, after: Status, hasAttempt: Bool)] = [
-            (.inDownload, .normal, false),
-            (.downloading, .normal, false),
-            (.uploading, .uploadError, true),
-            (.inUpload, .inUpload, false),
-            (.uploadConflictCopy, .uploadConflictCopy, true)
+        let receipt = UploadRecovery.conflictCopyVerification(
+            digest: String(repeating: "a", count: 64),
+            ocId: "uploaded-conflict-copy"
+        ).makeSessionIdentifier()
+        let transfers: [(before: Status, after: Status, originalSession: String?, expectedSession: String?)] = [
+            (.inDownload, .normal, nil, nil),
+            (.downloading, .normal, nil, nil),
+            (.uploading, .uploadError, "upload-attempt", ""),
+            (.inUpload, .inUpload, nil, nil),
+            (.uploadConflictCopy, .uploadConflictCopy, receipt, receipt)
         ]
-        for (before, _, hasAttempt) in transfers {
+        for (before, _, originalSession, _) in transfers {
             var item = DatabaseTestSuites.makeFile(
                 ocId: "item-\(before.rawValue)",
                 fileName: "File \(before.rawValue).txt",
                 account: previous
             )
             item.status = before.rawValue
-            item.session = hasAttempt ? "upload-attempt" : nil
+            item.session = originalSession
             manager.addItemMetadata(item)
         }
 
         let replacement = try manager.replacingDAVAccount(with: newCredentials)
 
         #expect(replacement.storeIdentity == manager.storeIdentity)
-        for (before, after, hasAttempt) in transfers {
+        for (before, after, _, expectedSession) in transfers {
             let item = try #require(replacement.itemMetadata(ocId: "item-\(before.rawValue)"))
             #expect(item.status == after.rawValue)
-            #expect(item.session == (hasAttempt ? "" : nil))
+            #expect(item.session == expectedSession)
         }
     }
 
-    @Test(arguments: [true, false])
-    func replacingPasswordPreservesUploadRecoveryButRevokesTheInterruptedAttempt(verificationPending: Bool) throws {
+    @Test
+    func replacingPasswordRevokesAnInterruptedOrdinaryUploadAttempt() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let previous = Self.previousAccount
         let current = Account(davAccountIdentity: previous.davAccountIdentity, password: "new-password")
         let manager = try openDatabase(account: previous)
-        var item = DatabaseTestSuites.makeFile(ocId: "accepted-edit", fileName: "Edited.txt", account: previous)
+        var item = DatabaseTestSuites.makeFile(ocId: "pending-edit", fileName: "Edited.txt", account: previous)
         item.etag = "server-version"
         let baseVersion = Data(item.etag.utf8)
         manager.addItemMetadata(item)
-        let accepted = try #require(try manager.beginContentUpload(
-            ocId: item.ocId,
-            destinationURL: item.remotePath(),
-            baseVersion: baseVersion
-        ))
-        let digest = String(repeating: "a", count: 64)
-        let relocationID = UUID()
-        let location = UploadRecovery.Location(
-            filename: item.fileName,
-            parentIdentifier: NSFileProviderItemIdentifier.rootContainer.rawValue,
-            changesFilename: true,
-            changesParent: false,
-            relocationIdentifier: relocationID
-        )
-        let recovery: UploadRecovery = verificationPending
-            ? .verification(digest: digest, location: location)
-            : .conflict(needsRefresh: false)
-        let pending = try #require(manager.recordUploadFailure(
-            accepted,
-            errorDescription: "Upload requires recovery",
-            staleLockToken: nil,
-            serverVersionConflict: !verificationPending,
-            recovery: recovery
-        ))
-        let verificationSession = try #require(pending.session)
         let interrupted = try #require(try manager.beginContentUpload(
             ocId: item.ocId,
             destinationURL: item.remotePath(),
-            baseVersion: baseVersion,
-            replacingVerificationSession: verificationPending ? verificationSession : nil
+            baseVersion: baseVersion
         ))
         try #require(interrupted.status == Status.uploading.rawValue)
 
@@ -211,10 +189,7 @@ struct LegacyDAVAccountTests {
         let resumed = try #require(replacement.itemMetadata(ocId: item.ocId))
         #expect(replacement === manager)
         #expect(resumed.status == Status.uploadError.rawValue)
-        #expect(resumed.acceptedUploadDigest == (verificationPending ? digest : nil))
-        #expect(resumed.uploadRecovery?.acceptedLocation?.relocationIdentifier == (verificationPending ? relocationID : nil))
-        #expect(resumed.uploadRecovery?.conflictNeedsRefresh == (verificationPending ? nil : false))
-        #expect(resumed.session != interrupted.session)
+        #expect(resumed.session == "")
         #expect(throws: NSFileProviderError(.cannotSynchronize)) {
             _ = try replacement.recordSuccessfulUpload(
                 interrupted,
@@ -224,16 +199,11 @@ struct LegacyDAVAccountTests {
                 size: item.size
             )
         }
-        let freshAttempt: SendableItemMetadata
-        if verificationPending {
-            freshAttempt = resumed
-        } else {
-            freshAttempt = try #require(try replacement.beginContentUpload(
-                ocId: item.ocId,
-                destinationURL: item.remotePath(),
-                baseVersion: baseVersion
-            ))
-        }
+        let freshAttempt = try #require(try replacement.beginContentUpload(
+            ocId: item.ocId,
+            destinationURL: item.remotePath(),
+            baseVersion: baseVersion
+        ))
         let completed = try replacement.recordSuccessfulUpload(
             freshAttempt,
             uploadedOcId: item.ocId,
@@ -243,7 +213,6 @@ struct LegacyDAVAccountTests {
         )
         #expect(completed.etag == "verified-edit")
         #expect(completed.status == Status.normal.rawValue)
-        #expect(completed.acceptedUploadDigest == nil)
     }
 
     @Test(arguments: [AccountChange.serverURL, .backendUserID])

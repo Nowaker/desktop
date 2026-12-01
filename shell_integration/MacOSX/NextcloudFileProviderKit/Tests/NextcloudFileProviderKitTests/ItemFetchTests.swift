@@ -2651,6 +2651,10 @@ final class ItemFetchTests: NextcloudFileProviderKitTestCase {
         let child = try XCTUnwrap(directory.children.first)
         directory.children = [child]
         let dbManager = Self.dbManager
+        // The test runtime does not load the system UTI hierarchy.
+        var storedFolder = try XCTUnwrap(dbManager.itemMetadata(ocId: directory.identifier))
+        storedFolder.contentType = UTType.directory.identifier
+        dbManager.addItemMetadata(storedFolder)
         child.versionIdentifier = "previous-version"
         var childMetadata = child.toItemMetadata(account: Self.account)
         childMetadata.downloaded = true
@@ -2701,6 +2705,7 @@ final class ItemFetchTests: NextcloudFileProviderKitTestCase {
             }
         }
 
+        XCTAssertGreaterThan(remote.readOperationCount, 0)
         XCTAssertNil(contents)
         XCTAssertNil(fetched)
         XCTAssertEqual((fetchError as? NSFileProviderError)?.code, .cannotSynchronize)
@@ -2710,7 +2715,7 @@ final class ItemFetchTests: NextcloudFileProviderKitTestCase {
         XCTAssertEqual(stillUploading.session, uploading.session)
 
         let uploadedETag = "edited-version"
-        child.versionIdentifier = uploadedETag
+        remote.uploadCommittedETag = uploadedETag
         notifyResumeUpload.finish()
         let (modified, uploadError) = try await testTaskValue(of: upload)
         XCTAssertNil(uploadError)
@@ -2736,6 +2741,10 @@ final class ItemFetchTests: NextcloudFileProviderKitTestCase {
         pending.chunkUploadId = "pending-child-edit"
         pending.sessionError = "Interrupted upload"
         let dbManager = Self.dbManager
+        // The test runtime does not load the system UTI hierarchy.
+        var storedFolder = try XCTUnwrap(dbManager.itemMetadata(ocId: directory.identifier))
+        storedFolder.contentType = UTType.directory.identifier
+        dbManager.addItemMetadata(storedFolder)
         dbManager.addItemMetadata(pending)
         let chunk = RemoteFileChunk(fileName: "1", size: 4, remoteChunkStoreFolderName: "pending-child-edit")
         XCTAssertTrue(dbManager.addRemoteFileChunks([chunk]))
@@ -2766,6 +2775,7 @@ final class ItemFetchTests: NextcloudFileProviderKitTestCase {
             }
         }
 
+        XCTAssertGreaterThan(remote.readOperationCount, 0)
         XCTAssertNil(contents)
         XCTAssertNil(fetched)
         XCTAssertEqual((error as? NSFileProviderError)?.code, .cannotSynchronize)
@@ -2800,6 +2810,9 @@ final class ItemFetchTests: NextcloudFileProviderKitTestCase {
         XCTAssertEqual(remote.lastUploadIfMatchHeader, "\"\(pending.etag)\"")
         XCTAssertEqual(child.data, editedContents)
 
+        storedFolder = try XCTUnwrap(dbManager.itemMetadata(ocId: directory.identifier))
+        storedFolder.contentType = UTType.directory.identifier
+        dbManager.addItemMetadata(storedFolder)
         let (retriedContents, retriedFolder, retryError) = await folder.fetchContents(dbManager: dbManager)
         XCTAssertNil(retryError)
         XCTAssertNotNil(retriedFolder)

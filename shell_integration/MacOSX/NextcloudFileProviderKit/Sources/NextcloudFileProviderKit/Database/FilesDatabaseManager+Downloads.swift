@@ -339,8 +339,6 @@ extension FilesDatabaseManager {
                     else {
                         throw NSError.fileProviderErrorForNonExistentItem(withIdentifier: NSFileProviderItemIdentifier(ocId))
                     }
-                    // Preserve the transfer status if an upload started during this download.
-                    guard !item.hasUnfinishedUpload else { throw NSFileProviderError(.cannotSynchronize) }
                     if started.wasDeleted {
                         // Only folder completion can publish a deleted package member.
                         guard !downloaded else { throw NSFileProviderError(.cannotSynchronize) }
@@ -364,6 +362,8 @@ extension FilesDatabaseManager {
                         }
                         return item.metadata
                     }
+                    // Preserve the transfer status if an upload started during this download.
+                    guard !item.hasUnfinishedUpload else { throw NSFileProviderError(.cannotSynchronize) }
                     item.status = statusValue
                     item.downloaded = downloaded
                     item.sessionError = error ?? ""

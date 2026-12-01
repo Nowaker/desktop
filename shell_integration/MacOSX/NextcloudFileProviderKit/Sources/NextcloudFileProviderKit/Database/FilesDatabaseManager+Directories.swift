@@ -414,7 +414,7 @@ extension FilesDatabaseManager {
     /// Whether a live item with another identifier occupies the logical address, only a directory counting when `directoriesOnly`.
     func liveItemOccupies(serverUrl: String, fileName: String, otherThan ocId: String, directoriesOnly: Bool, in db: Database) throws -> Bool {
         var occupants = ItemMetadataRecord.filter(
-            self.matchesParentURLAndFileName(parentURL: serverUrl, fileName: fileName)
+            matchesParentURLAndFileName(parentURL: serverUrl, fileName: fileName)
                 && ItemMetadataRecord.Columns.deleted == false
                 && ItemMetadataRecord.Columns.ocId != ocId
         )

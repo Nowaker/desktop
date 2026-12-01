@@ -356,6 +356,9 @@ final class KeychainLoginKeychainTests: Sendable {
             provider.removeAccountConfig()
             #expect(provider.storedAccountForAuthentication() == nil)
             #expect(provider.keychain.getPassword(for: previous.username) == nil)
+            #expect(throws: NSFileProviderError(.notAuthenticated)) {
+                try provider.beginSyncOperation()
+            }
             let credentials = await uiService.credentials()
             #expect(credentials.count == 0)
         }

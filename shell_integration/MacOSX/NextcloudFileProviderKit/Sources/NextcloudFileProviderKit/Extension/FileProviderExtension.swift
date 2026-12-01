@@ -108,11 +108,15 @@ import OSLog
     var errorActions = Set<UUID>()
     var actionsLock = NSLock()
 
-    // Serialization state for `setupDomainAccount(…)`. See the method for details.
+    /// Serialization state for `setupDomainAccount(…)`. See the method for details.
     private let setupLock = NSLock()
-    private var publishedDatabaseManager: FilesDatabaseManager?
     /// Existing enumerators can resume after signing back into the same DAV account.
-    private var signedOutDatabaseManager: FilesDatabaseManager?
+    private var accountDatabase: (manager: FilesDatabaseManager, signedOut: Bool)?
+    private var publishedDatabaseManager: FilesDatabaseManager? {
+        guard let accountDatabase, !accountDatabase.signedOut else { return nil }
+        return accountDatabase.manager
+    }
+
     private var pendingAccount: (account: Account, id: UUID)?
     private var materializedItemsRefresh: SyncOperations.Operation?
     private var materializedItemsRefreshPending = false
@@ -1087,7 +1091,7 @@ import OSLog
         config.recordAccountAfterDatabaseSetup(account)
         ncKit.appendSession(account: account, userAgent: userAgent)
         cleanupAbandonedChunkUploads(usingRemoteInterface: ncKit, dbManager: databaseManager, logger: logger)
-        publishedDatabaseManager = databaseManager
+        accountDatabase = (manager: databaseManager, signedOut: false)
         createUploadJournalCleanup.setDatabase(databaseManager)
         return nil
     }
@@ -1095,7 +1099,7 @@ import OSLog
     func publishDatabaseManager(_ databaseManager: FilesDatabaseManager, generation: Int) -> Bool {
         let published = setupLock.withLock {
             guard generation == setupGeneration else { return false }
-            publishedDatabaseManager = databaseManager
+            accountDatabase = (manager: databaseManager, signedOut: false)
             return true
         }
         if published {
@@ -1117,20 +1121,16 @@ import OSLog
         setupGeneration += 1
         pendingAccount = nil
         setupChain.cancel()
-        config.accountForSetupRetry = nil
-        if drainSyncOperations {
-            if let previousManager = publishedDatabaseManager {
-                previousManager.syncOperations.stopAcceptingWork()
-                signedOutDatabaseManager = previousManager
-                Task {
-                    previousManager.syncOperations.cancelReadsAndResumeWrites()
-                }
+        if !drainSyncOperations {
+            accountDatabase?.manager.invalidateForDAVAccountChange()
+            accountDatabase = nil
+        } else if let manager = publishedDatabaseManager {
+            manager.syncOperations.stopAcceptingWork()
+            accountDatabase?.signedOut = true
+            Task {
+                manager.syncOperations.cancelReadsAndResumeWrites()
             }
-        } else {
-            (publishedDatabaseManager ?? signedOutDatabaseManager)?.invalidateForDAVAccountChange()
-            signedOutDatabaseManager = nil
         }
-        publishedDatabaseManager = nil
         createUploadJournalCleanup.setDatabase(nil)
 
         return keychain.deletePassword()
@@ -1184,14 +1184,12 @@ import OSLog
     private func replaceDAVAccount(
         _ account: Account,
         previousManager: FilesDatabaseManager,
-        generation: Int,
         requestID: UUID,
         userAgent: String
     ) throws -> FilesDatabaseManager? {
         try setupLock.withLock {
-            guard generation == setupGeneration,
-                  pendingAccount?.id == requestID,
-                  (publishedDatabaseManager ?? signedOutDatabaseManager) === previousManager
+            guard pendingAccount?.id == requestID,
+                  accountDatabase?.manager === previousManager
             else { return nil }
 
             let previousAccount = previousManager.account
@@ -1201,8 +1199,7 @@ import OSLog
                     _ = previousManager.refreshCredentialsIfSameDAVAccount(previousAccount)
                 } else {
                     previousManager.invalidateForDAVAccountChange()
-                    publishedDatabaseManager = nil
-                    signedOutDatabaseManager = nil
+                    accountDatabase = nil
                     createUploadJournalCleanup.setDatabase(nil)
                 }
                 throw NSError(publicationError)
@@ -1212,7 +1209,6 @@ import OSLog
             } else {
                 previousManager.invalidateForDAVAccountChange()
             }
-            signedOutDatabaseManager = nil
             return manager
         }
     }
@@ -1232,7 +1228,7 @@ import OSLog
     ) async -> NSError? {
         let (isCurrentSetup, previousDatabaseManager) = setupLock.withLock { () -> (Bool, FilesDatabaseManager?) in
             guard generation == setupGeneration, pendingAccount?.id == requestID else { return (false, nil) }
-            let previousManager = publishedDatabaseManager ?? signedOutDatabaseManager
+            let previousManager = accountDatabase?.manager
             previousManager?.syncOperations.stopAcceptingWork()
             return (true, previousManager)
         }
@@ -1280,7 +1276,6 @@ import OSLog
                 guard let replacement = try replaceDAVAccount(
                     account,
                     previousManager: previousDatabaseManager,
-                    generation: generation,
                     requestID: requestID,
                     userAgent: userAgent
                 ) else {

@@ -1969,7 +1969,8 @@ final class ItemCreateTests: NextcloudFileProviderKitTestCase {
         XCTAssertNil(error)
         XCTAssertEqual(created?.itemIdentifier.rawValue, committedIdentifier)
         XCTAssertEqual(created?.parentItemIdentifier.rawValue, folder.identifier)
-        XCTAssertEqual(dbManager.itemMetadata(ocId: committedIdentifier)?.remotePath(), destination)
+        let storedDestination = account.davFilesUrl + "/" + folder.name + "/" + name
+        XCTAssertEqual(dbManager.itemMetadata(ocId: committedIdentifier)?.remotePath(), storedDestination)
         XCTAssertEqual(folder.children.map(\.name), [name])
         XCTAssertEqual(remoteInterface.uploadOperationCount, 1)
     }

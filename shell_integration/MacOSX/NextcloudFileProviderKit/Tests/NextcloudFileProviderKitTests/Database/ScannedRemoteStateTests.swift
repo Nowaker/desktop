@@ -3,6 +3,7 @@
 
 import Foundation
 @testable import NextcloudFileProviderKit
+import NextcloudKit
 import Testing
 
 extension DatabaseTestSuites {
@@ -131,7 +132,7 @@ extension DatabaseTestSuites {
             #expect(manager.hasMaterialisedItem(below: root + "/a/bb") == false, "A sibling with a common prefix is not below.")
         }
 
-        @Test func materialisedItemsOfTheAccountAreFoundUnderAnyFilesRoot() throws {
+        @Test func onlyLiveMaterialisedItemsBelowTheCurrentFilesRootCount() throws {
             let account = DatabaseTestSuites.account
             var trashed = DatabaseTestSuites.makeFile(ocId: "trashed", fileName: "trashed.txt", serverUrl: account.trashUrl)
             trashed.downloaded = true
@@ -143,9 +144,12 @@ extension DatabaseTestSuites {
             let previousAccount = Account(user: account.username, id: account.id, serverUrl: "https://previous.example.com", password: account.password)
             var stale = DatabaseTestSuites.makeFile(ocId: "stale", fileName: "stale.txt", serverUrl: previousAccount.davFilesUrl, account: previousAccount)
             stale.downloaded = true
-            try manager.insertForTesting(stale)
+            #expect(throws: NKError.invalidData) {
+                try manager.insertForTesting(stale)
+            }
+            #expect(manager.itemMetadata(ocId: stale.ocId) == nil)
 
-            #expect(manager.hasMaterialisedItem(below: account.davFilesUrl) == false, "Neither a trashed, a deleted nor another account's row counts.")
+            #expect(manager.hasMaterialisedItem(below: account.davFilesUrl) == false, "Trashed and deleted rows do not count.")
 
             var normalized = DatabaseTestSuites.makeFile(ocId: "normalized", fileName: "kept.txt", serverUrl: account.davFilesUrl + "/folder")
             normalized.downloaded = true

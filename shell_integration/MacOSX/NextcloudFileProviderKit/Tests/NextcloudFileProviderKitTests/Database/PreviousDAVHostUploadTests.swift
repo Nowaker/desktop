@@ -64,12 +64,15 @@ struct PreviousDAVHostUploadTests {
             currentAccount.davFilesUrl,
             remoteInterface: remote,
             dbManager: current,
+            persistDeletions: false,
             log: FileProviderLogMock()
         )
 
         #expect(listing.error == nil)
         #expect(remote.readOperationCount == 1)
-        let reported = try #require(listing.metadatas?.first { $0.ocId == itemID })
+        let listed = try #require(listing.metadatas)
+        let handedOver = Enumerator.storedRows(for: listed, dbManager: current)
+        let reported = try #require(handedOver.first { $0.ocId == itemID })
         #expect(reported.chunkUploadId == chunkID)
         let stored = try #require(current.allItemMetadatasForTesting().first { $0.ocId == itemID })
         #expect(stored.chunkUploadId == chunkID)
