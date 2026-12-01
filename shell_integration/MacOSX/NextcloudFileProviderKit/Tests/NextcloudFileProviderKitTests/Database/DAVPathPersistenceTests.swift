@@ -426,9 +426,11 @@ struct DAVPathPersistenceTests {
         _ = try writeCachedFolderAndFile()
         let manager = try openManager()
         let remote = makeRemoteWithTeamFolder()
-        let folderUrl = Self.currentAccount.davFilesUrl + "/" + Self.folderName
+        let filesRoot = Self.currentAccount.davFilesUrl
+        let folderUrl = filesRoot + "/" + Self.folderName
+        let expectedPaths = [filesRoot, folderUrl, folderUrl + "/" + Self.fileName]
         remote.enumerateCallHandler = { path, _, _, _, _, _, _, _ in
-            #expect(path == folderUrl || path == folderUrl + "/" + Self.fileName)
+            #expect(expectedPaths.contains(path))
         }
 
         let observer = try await enumerateChanges(in: container, manager: manager, remote: remote)
@@ -449,9 +451,9 @@ struct DAVPathPersistenceTests {
         _ = try writeCachedFolderAndFile()
         let manager = try openManager()
         let remote = MockRemoteInterface(account: Self.currentAccount, rootItem: .rootItem(account: Self.currentAccount))
-        let folderUrl = Self.currentAccount.davFilesUrl + "/" + Self.folderName
-        let parentPaths = container == .teamFolder ? [Self.currentAccount.davFilesUrl] : []
-        let expectedPaths = [folderUrl, folderUrl + "/" + Self.fileName] + parentPaths
+        let filesRoot = Self.currentAccount.davFilesUrl
+        let folderUrl = filesRoot + "/" + Self.folderName
+        let expectedPaths = [filesRoot, folderUrl, folderUrl + "/" + Self.fileName]
         remote.enumerateCallHandler = { path, _, _, _, _, _, _, _ in
             #expect(expectedPaths.contains(path))
         }

@@ -1136,7 +1136,7 @@ import OSLog
         return keychain.deletePassword()
     }
 
-    /// Keep the current session available while checking replacement credentials.
+    /// Validate replacement credentials without disturbing the session used by sent writes.
     private func authenticateDAVAccount(
         _ account: Account,
         userAgent: String
@@ -1230,44 +1230,39 @@ import OSLog
         userAgent: String,
         onDrainTimeout: (@Sendable () -> Void)?
     ) async -> NSError? {
-        let (activeManager, previousDatabaseManager) = setupLock.withLock {
-            (publishedDatabaseManager, publishedDatabaseManager ?? signedOutDatabaseManager)
+        let (isCurrentSetup, previousDatabaseManager) = setupLock.withLock { () -> (Bool, FilesDatabaseManager?) in
+            guard generation == setupGeneration, pendingAccount?.id == requestID else { return (false, nil) }
+            let previousManager = publishedDatabaseManager ?? signedOutDatabaseManager
+            previousManager?.syncOperations.stopAcceptingWork()
+            return (true, previousManager)
+        }
+        guard isCurrentSetup else { return NSError(.missingAccountInformation) }
+        defer {
+            if let previousDatabaseManager {
+                resumeDAVAccount(previousDatabaseManager, generation: generation, requestID: requestID)
+            }
         }
         guard !Task.isCancelled else { return NSError(.missingAccountInformation) }
+        previousDatabaseManager?.syncOperations.cancelReadsAndResumeWrites()
 
         guard let authentication = await authenticateDAVAccount(account, userAgent: userAgent) else {
             return NSError(.missingAccountInformation)
         }
 
-        let authenticationError: NSError?
         switch authentication {
             case .authenticationError:
                 logger.error("Authentication failed due to bad credentials.")
-                authenticationError = NSError(.invalidCredentials)
+                return NSError(.invalidCredentials)
             case .connectionError:
                 logger.error("Authentication failed due to a connection error.")
-                authenticationError = NSError(.connection)
+                return NSError(.connection)
             case .success:
                 logger.info("Successfully authenticated.")
-                authenticationError = nil
-        }
-        if let authenticationError {
-            if let activeManager {
-                resumeDAVAccount(activeManager, generation: generation, requestID: requestID)
-            }
-            return authenticationError
         }
 
         let databaseManager: FilesDatabaseManager
         if let previousDatabaseManager {
             let operations = previousDatabaseManager.syncOperations
-            let canDrain = setupLock.withLock {
-                guard generation == setupGeneration, pendingAccount?.id == requestID else { return false }
-                operations.stopAcceptingWork()
-                return true
-            }
-            guard canDrain else { return NSError(.missingAccountInformation) }
-
             let deadline = ContinuousClock.now + accountSwitchDrainTimeout
             let timer = Task<Void, Never> {
                 try? await ContinuousClock().sleep(until: deadline)
@@ -1293,7 +1288,6 @@ import OSLog
                 }
                 databaseManager = replacement
             } catch {
-                resumeDAVAccount(previousDatabaseManager, generation: generation, requestID: requestID)
                 if (error as NSError) == NSError(.credentialStorageUnavailable) {
                     return NSError(.credentialStorageUnavailable)
                 }

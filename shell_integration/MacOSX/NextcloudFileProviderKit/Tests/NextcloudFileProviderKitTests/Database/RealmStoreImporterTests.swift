@@ -653,12 +653,17 @@ struct RealmStoreImporterTests {
             remoteInterface: remote,
             dbManager: manager,
             depth: readMode == .item ? .target : .targetAndDirectChildren,
+            persistDeletions: readMode == .item,
             log: FileProviderLogMock()
         )
 
         #expect(listing.error == nil)
         #expect(remote.readOperationCount == 1)
-        let reported = try #require(listing.metadatas?.first { $0.ocId == item.ocId })
+        let metadatas = try #require(listing.metadatas)
+        let handedOver = readMode == .completeListing
+            ? Enumerator.storedRows(for: metadatas, dbManager: manager)
+            : metadatas
+        let reported = try #require(handedOver.first { $0.ocId == item.ocId })
         let saved = try #require(manager.itemMetadata(ocId: item.ocId))
         #expect(reported.keepDownloaded)
         #expect(reported.downloaded)

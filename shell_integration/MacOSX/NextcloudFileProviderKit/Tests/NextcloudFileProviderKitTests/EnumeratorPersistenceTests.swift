@@ -1088,9 +1088,16 @@ struct EnumeratorPersistenceTests {
 
         try await observer.enumerateChanges(from: anchor)
 
-        #expect(remote.readOperationCount == 2)
+        #expect(remote.readOperationCount == 1)
         #expect(observer.deletedItemIdentifiers.isEmpty)
-        #expect(observer.finishes.last?.anchor.rawValue == anchor.rawValue)
+        let retryAnchor = try #require(observer.finishes.last?.anchor)
+        #expect(retryAnchor.rawValue != anchor.rawValue)
+
+        let retry = try MockChangeObserver(enumerator: makeEnumerator(.workingSet))
+        try await retry.enumerateChanges(from: retryAnchor)
+
+        #expect(remote.readOperationCount == 2)
+        #expect(retry.deletedItemIdentifiers.isEmpty)
         let savedRoot = try #require(manager.itemMetadata(ocId: rootID))
         #expect(!savedRoot.deleted)
         #expect(savedRoot.keepDownloaded)

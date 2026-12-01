@@ -186,7 +186,7 @@ final class SyncOperations: @unchecked Sendable {
         }
     }
 
-    /// Reopen admission after a failed replacement leaves this account and its database usable.
+    /// Reopen admission when account setup leaves this manager available for sync.
     func resumeAcceptingWork() -> Bool {
         lock.withLock {
             guard state == .draining else { return false }

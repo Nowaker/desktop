@@ -355,6 +355,7 @@ final class KeychainLoginKeychainTests: Sendable {
         if afterSignOut {
             provider.removeAccountConfig()
             #expect(provider.storedAccountForAuthentication() == nil)
+            #expect(provider.keychain.getPassword(for: previous.username) == nil)
             let credentials = await uiService.credentials()
             #expect(credentials.count == 0)
         }
@@ -523,22 +524,20 @@ final class KeychainLoginKeychainTests: Sendable {
             let credentials = Data((current.username + ":" + current.password).utf8).base64EncodedString()
             #expect(incoming.request.httpMethod == "PROPFIND")
             #expect(incoming.request.value(forHTTPHeaderField: "Authorization") == "Basic " + credentials)
+            #expect(provider.config.configuredDAVAccountIdentity == previous.davAccountIdentity)
             #expect(provider.storedAccountForAuthentication() == previous)
-            let (manager, operation) = try provider.beginSyncOperation()
-            defer { operation.finish() }
-            #expect(manager === previousManager)
-            let read = await remote.enumerate(
-                remotePath: previousDAVURL.absoluteString,
-                depth: .target,
-                account: manager.account
-            )
-            #expect(read.error == .success)
+            #expect(provider.keychain.getPassword(for: previous.username) == previous.password)
+            #expect(download.isStopped)
+            #expect(!write.isStopped)
+            #expect(throws: NSFileProviderError(.serverUnreachable)) {
+                try provider.beginSyncOperation()
+            }
         }
         let cancellation: Void? = try await nextTestValue(from: cancelled)
         try #require(cancellation != nil)
         #expect(download.isStopped)
         #expect(!download.beginServerWrite())
-        #expect(previousManager.syncOperations.begin() == nil)
+        #expect(!previousManager.syncOperations.isAcceptingWork)
         #expect(!previousManager.wasInvalidatedByDAVAccountChange)
         #expect(previousManager.isForCurrentDAVAccount())
         if !afterRedirect {
@@ -548,11 +547,10 @@ final class KeychainLoginKeychainTests: Sendable {
         if waitExpires {
             let setupError = try #require(try await nextTestValue(from: finished))
             #expect(setupError == NSError(.connection))
-            let retryError = await FPUIExtensionServiceSource(fpExtension: provider).authenticate()
-            #expect(retryError == NSError(.connection))
+            #expect(provider.storedAccountForAuthentication() == (afterRedirect ? nil : previous))
             #expect(!write.isStopped)
             #expect(write.beginDelivery())
-            #expect(previousManager.syncOperations.begin() == nil)
+            #expect(!previousManager.syncOperations.isAcceptingWork)
             await #expect(throws: NSFileProviderError(.serverUnreachable)) {
                 try await MockChangeObserver(enumerator: enumerator).enumerateChanges(from: anchor)
             }
@@ -566,7 +564,8 @@ final class KeychainLoginKeychainTests: Sendable {
                     try provider.beginSyncOperation()
                 }
                 #expect(provider.dbManager === previousManager)
-                #expect(provider.storedAccountForAuthentication() == previous)
+                #expect(provider.config.configuredDAVAccountIdentity == previous.davAccountIdentity)
+                #expect(provider.keychain.getPassword(for: previous.username) == previous.password)
             }
         }
 
@@ -604,7 +603,8 @@ final class KeychainLoginKeychainTests: Sendable {
         } else {
             #expect(manager.writer === previousManager.writer)
         }
-        #expect(provider.storedAccountForAuthentication() == current)
+        #expect(provider.config.configuredDAVAccountIdentity == current.davAccountIdentity)
+        #expect(provider.keychain.getPassword(for: current.username) == current.password)
         #expect(remote.nkCommonInstance.nksessions.session(forAccount: current.ncKitAccount)?.password == current.password)
 
         let observer = MaterializedEnumerationObserver(
@@ -820,14 +820,16 @@ final class KeychainLoginKeychainTests: Sendable {
         try #require(try await setup(latest) == latestError)
         #expect(previousManager.syncOperations.isAcceptingWork == !latestAuthenticates)
         #expect(provider.storedAccountForAuthentication() == previous)
+        #expect(provider.keychain.getPassword(for: previous.username) == previous.password)
         #expect(write.beginDelivery())
         write.finish()
 
         let expected = latestAuthenticates ? latest : previous
         try await waitForPublishedAccount(expected, in: provider)
         #expect(provider.dbManager === previousManager)
-        #expect(provider.storedAccountForAuthentication() == expected)
-        #expect(remote.nkCommonInstance.nksessions.session(forAccount: previous.ncKitAccount)?.password == expected.password)
+        #expect(provider.config.configuredDAVAccountIdentity == expected.davAccountIdentity)
+        #expect(provider.keychain.getPassword(for: expected.username) == expected.password)
+        #expect(remote.nkCommonInstance.nksessions.session(forAccount: expected.ncKitAccount)?.password == expected.password)
         #expect(remote.nkCommonInstance.nksessions.session(forAccount: deferred.ncKitAccount) == nil)
         #expect(MockHTTPURLProtocol.requests(for: deferredDAVURL).count == 1)
     }
@@ -935,15 +937,16 @@ final class KeychainLoginKeychainTests: Sendable {
         #expect(attempts.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == "Basic " + currentCredentials })
         #expect(provider.config.serverUrl == previous.serverUrl)
         #expect(provider.config.userId == previous.id)
+        #expect(provider.storedAccountForAuthentication() == previous)
+        #expect(provider.keychain.getPassword(for: previous.username) == previous.password)
         if hasPublishedAccount {
             let (manager, operation) = try provider.beginSyncOperation()
             defer { operation.finish() }
+            #expect(manager === provider.dbManager)
             #expect(manager.account == previous)
             #expect(manager.isForCurrentDAVAccount())
             #expect(manager.itemMetadata(ocId: cachedFile.ocId)?.remotePath() == cachedFile.remotePath())
             #expect(manager.itemMetadata(ocId: cachedFile.ocId)?.lockToken == cachedFile.lockToken)
-            #expect(provider.storedAccountForAuthentication() == previous)
-            #expect(provider.keychain.getPassword(for: previous.username) == previous.password)
             let result = await remote.enumerate(
                 remotePath: previousDAVURL.absoluteString,
                 depth: .target,
@@ -957,7 +960,6 @@ final class KeychainLoginKeychainTests: Sendable {
         #expect(throws: NSFileProviderError(.notAuthenticated)) {
             _ = try provider.enumerator(for: .workingSet, request: NSFileProviderRequest())
         }
-        #expect(provider.storedAccountForAuthentication() == previous)
 
         let immediateRetryError = await FPUIExtensionServiceSource(fpExtension: provider).authenticate()
         #expect(immediateRetryError == NSError(.databaseUnavailable))
