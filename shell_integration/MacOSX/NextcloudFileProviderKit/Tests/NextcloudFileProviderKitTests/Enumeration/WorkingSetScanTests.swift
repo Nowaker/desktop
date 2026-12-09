@@ -133,6 +133,53 @@ struct WorkingSetScanTests {
         return try #require(warm.anchor)
     }
 
+    @Test(arguments: [true, false])
+    func accountSetupPreservesWorkingSetChanges(stopsBeforeFirstWrite: Bool) async throws {
+        let first = makeFolder("a", in: rootItem)
+        let second = makeFolder("b", in: rootItem)
+        let downloaded = makeFile("downloaded", in: first)
+        seed(rootItem)
+        seed(first)
+        seed(second, visited: true)
+        seed(downloaded, downloaded: true)
+        let newIdentifier = makeFile("new", in: first).identifier
+        let stopPath = stopsBeforeFirstWrite ? rootItem.remotePath : second.remotePath
+        remoteInterface.enumerateCallHandler = { [manager, recorder] remotePath, _, _, _, _, _, _, _ in
+            recorder.add(remotePath)
+            if remotePath == stopPath {
+                let discoveryWasSaved = manager.itemMetadata(ocId: newIdentifier) != nil
+                #expect(discoveryWasSaved == !stopsBeforeFirstWrite)
+                manager.syncOperations.stopAcceptingWork()
+                manager.syncOperations.cancelReadsAndResumeWrites()
+            }
+        }
+
+        let limits = WorkingSetScanLimits(listingBudget: WorkingSetScanLimits.default.listingBudget, resumeDelay: .zero, concurrentListings: 1)
+        let nextAnchor: NSFileProviderSyncAnchor
+        if stopsBeforeFirstWrite {
+            await #expect(throws: NSFileProviderError(.serverUnreachable)) {
+                _ = try await pass(limits: limits)
+            }
+            #expect(manager.itemMetadata(ocId: newIdentifier) == nil)
+            nextAnchor = anchor
+        } else {
+            let finished = try await pass(limits: limits)
+            #expect(finished.reported.contains(newIdentifier))
+            nextAnchor = try #require(finished.anchor)
+        }
+
+        try #require(!manager.syncOperations.isAcceptingWork)
+        let drain = Task { await manager.syncOperations.waitForWrites() }
+        try #require(try await testTaskValue(of: drain))
+        let refreshed = Account(davAccountIdentity: account.davAccountIdentity, password: "replacement")
+        #expect(try manager.replacingDAVAccount(with: refreshed) === manager)
+        try #require(manager.syncOperations.resumeAcceptingWork())
+        recorder.record(on: remoteInterface)
+
+        let replay = try await pass(from: nextAnchor, limits: limits)
+        #expect(replay.reported.contains(newIdentifier) == stopsBeforeFirstWrite)
+    }
+
     ///
     /// The subtrees below one listing are read together, so a pass waits for one round trip, not for each.
     ///

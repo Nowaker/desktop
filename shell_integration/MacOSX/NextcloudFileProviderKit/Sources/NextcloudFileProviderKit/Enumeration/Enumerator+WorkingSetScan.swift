@@ -373,6 +373,7 @@ extension Enumerator {
         let isRoot = ocId == NSFileProviderItemIdentifier.rootContainer.rawValue
 
         // Another directory can take the path between the parent's listing and this one; its listing says nothing about this directory.
+        // Once a listing is saved, finish the scan so its saved discoveries reach the change buffer.
         func readListing() async -> RemoteReadResult {
             await Self.readServerUrl(
                 remotePath,
@@ -381,6 +382,7 @@ extension Enumerator {
                 dbManager: dbManager,
                 expectedDirectoryOcId: isRoot ? nil : ocId,
                 depth: .targetAndDirectChildren,
+                claimDeliveryBeforeSaving: true,
                 recordVisit: false,
                 storedParentChecks: 1,
                 log: logger.log
