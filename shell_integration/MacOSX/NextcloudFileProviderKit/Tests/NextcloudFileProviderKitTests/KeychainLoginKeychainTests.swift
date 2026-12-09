@@ -38,6 +38,11 @@ final class KeychainLoginKeychainTests: Sendable {
         case rateLimited = 429
         case unavailableServer = 502
         case unavailableDatabase = 207
+        case unavailableKeychain = -1
+
+        var responseStatusCode: Int {
+            self == .unavailableKeychain ? 207 : rawValue
+        }
 
         var expectedError: NSError {
             switch self {
@@ -48,6 +53,7 @@ final class KeychainLoginKeychainTests: Sendable {
                 case .rateLimited: NSError(.connection)
                 case .unavailableServer: NSError(.connection)
                 case .unavailableDatabase: NSError(.databaseUnavailable)
+                case .unavailableKeychain: NSError(.credentialStorageUnavailable)
             }
         }
 
@@ -104,6 +110,23 @@ final class KeychainLoginKeychainTests: Sendable {
         #expect(keychain.savePassword("two", for: account))
         #expect(keychain.getPassword(for: account) == "two")
         #expect(LoginKeychainFixture.count(service: service) == 1)
+    }
+
+    @Test func failedDatabaseWriteRemovesOnlyTheNewCredential() throws {
+        let keychain = makeKeychain(service: service)
+        try #require(keychain.savePassword("previous", for: account))
+
+        #expect(throws: NSError(.databaseUnavailable)) {
+            try keychain.withSavedPassword(for: renamedAccount, saving: {
+                keychain.savePassword("replacement", for: renamedAccount)
+            }) {
+                #expect(keychain.getPassword(for: renamedAccount) == "replacement")
+                throw NSError(.databaseUnavailable)
+            }
+        }
+
+        #expect(keychain.getPassword(for: renamedAccount) == nil)
+        #expect(keychain.getPassword(for: account) == "previous")
     }
 
     @Test func savingLeavesForeignItemWithSameAccountUntouched() throws {
@@ -842,13 +865,15 @@ final class KeychainLoginKeychainTests: Sendable {
         (.forbidden, false),
         (.missingDAVRoot, false),
         (.unavailableDatabase, false),
+        (.unavailableKeychain, false),
         (.rejectedCredentials, true),
         (.forbidden, true),
         (.missingDAVRoot, true),
         (.requestTimeout, true),
         (.rateLimited, true),
         (.unavailableServer, true),
-        (.unavailableDatabase, true)
+        (.unavailableDatabase, true),
+        (.unavailableKeychain, true)
     ])
     func failedSetupKeepsThePreviouslyConfiguredDAVAccount(
         failure: IncomingAccountFailure,
@@ -882,8 +907,8 @@ final class KeychainLoginKeychainTests: Sendable {
         )
         MockHTTPURLProtocol.setResponse(
             for: currentDAVURL,
-            statusCode: failure.rawValue,
-            body: failure == .unavailableDatabase ? Self.filesRootResponse(at: currentDAVURL) : Data()
+            statusCode: failure.responseStatusCode,
+            body: failure.responseStatusCode == 207 ? Self.filesRootResponse(at: currentDAVURL) : Data()
         )
         defer {
             MockHTTPURLProtocol.removeResponse(for: previousDAVURL)
@@ -894,25 +919,37 @@ final class KeychainLoginKeychainTests: Sendable {
         let remote = NextcloudKit()
         Self.installMockSession(in: remote, account: previous, key: previous.ncKitAccount)
 
+        let hasExistingDatabase = hasPublishedAccount || failure == .unavailableKeychain
         let provider = FileProviderExtension(
             domain: domain,
             ncKit: remote,
-            databaseDirectory: hasPublishedAccount ? directory : blockedDatabaseDirectory,
+            databaseDirectory: hasExistingDatabase ? directory : blockedDatabaseDirectory,
             authenticationRetryDelays: [0],
-            makeDAVValidationSession: Self.makeMockValidationSession
+            makeDAVValidationSession: Self.makeMockValidationSession,
+            saveAccountPassword: { keychain, candidate in
+                if failure == .unavailableKeychain, candidate == current {
+                    return false
+                }
+                return keychain.savePassword(candidate.password, for: candidate.username)
+            }
         )
         defer { provider.invalidate() }
         var cachedFile = DatabaseTestSuites.makeFile(ocId: "cached", fileName: "Cached.txt", account: previous)
         cachedFile.lockToken = "previous-account-lock"
-        if hasPublishedAccount {
-            let previousManager = try FilesDatabaseManager(
+        let previousDatabase: FilesDatabaseManager? = if hasExistingDatabase {
+            try FilesDatabaseManager(
                 account: previous,
                 databaseDirectory: directory,
                 fileProviderDomainIdentifier: domain.identifier,
                 log: FileProviderLogMock()
             )
+        } else {
+            nil
+        }
+        previousDatabase?.addItemMetadata(cachedFile)
+        if hasPublishedAccount {
+            let previousManager = try #require(previousDatabase)
             try #require(provider.publishAccount(previousManager, generation: provider.setupGeneration, userAgent: "FileProvider-test") == nil)
-            previousManager.addItemMetadata(cachedFile)
             if failure == .unavailableDatabase {
                 // Clearing the previous lock token fails and must roll back the account change.
                 try previousManager.setItemMetadataWriteFailureForTesting(true)
@@ -962,6 +999,13 @@ final class KeychainLoginKeychainTests: Sendable {
         }
         #expect(throws: NSFileProviderError(.notAuthenticated)) {
             _ = try provider.enumerator(for: .workingSet, request: NSFileProviderRequest())
+        }
+
+        if failure == .unavailableKeychain {
+            let previousDatabase = try #require(previousDatabase)
+            #expect(previousDatabase.isForCurrentDAVAccount())
+            #expect(previousDatabase.itemMetadata(ocId: cachedFile.ocId)?.lockToken == cachedFile.lockToken)
+            return
         }
 
         let immediateRetryError = await FPUIExtensionServiceSource(fpExtension: provider).authenticate()

@@ -25,6 +25,7 @@ import OSLog
     /// The password of the account, cached for when the main app cannot hand it over.
     ///
     let keychain: Keychain
+    private let saveAccountPassword: (Keychain, Account) -> Bool
     let log: any FileProviderLogging
     let logger: FileProviderLogger
 
@@ -170,6 +171,7 @@ import OSLog
         makeDAVValidationSession: @escaping (NextcloudKit, Account, String) -> String = {
             $0.makeDAVValidationSession(account: $1, userAgent: $2)
         },
+        saveAccountPassword: @escaping (Keychain, Account) -> Bool = { $0.savePassword($1.password, for: $1.username) },
         enumerateMaterializedItems: ((any NSFileProviderEnumerationObserver, NSFileProviderPage) -> Void)? = nil
     ) {
         self.domain = domain
@@ -177,6 +179,7 @@ import OSLog
         self.authenticationRetryDelays = authenticationRetryDelays
         self.accountSwitchDrainTimeout = accountSwitchDrainTimeout
         self.makeDAVValidationSession = makeDAVValidationSession
+        self.saveAccountPassword = saveAccountPassword
         self.enumerateMaterializedItems = enumerateMaterializedItems
         let manager = NSFileProviderManager(for: domain)
         self.manager = manager
@@ -1067,33 +1070,60 @@ import OSLog
         return Account(davAccountIdentity: identity, password: password)
     }
 
-    /// Store and publish the authenticated database manager, unless a newer setup superseded it.
     func publishAccount(
         _ databaseManager: FilesDatabaseManager,
         generation: Int,
-        userAgent: String,
-        requestID: UUID? = nil
+        userAgent: String
     ) -> FileProviderErrorCode? {
-        setupLock.withLock {
-            guard generation == setupGeneration,
-                  requestID == nil || pendingAccount?.id == requestID
-            else { return .missingAccountInformation }
-
-            return publishAccountWhileLocked(databaseManager, userAgent: userAgent)
+        do {
+            let published = try prepareAndPublishAccount(
+                databaseManager.account,
+                generation: generation,
+                userAgent: userAgent
+            ) {
+                databaseManager
+            }
+            return published == nil ? .missingAccountInformation : nil
+        } catch {
+            return .credentialStorageUnavailable
         }
     }
 
-    private func publishAccountWhileLocked(_ databaseManager: FilesDatabaseManager, userAgent: String) -> FileProviderErrorCode? {
-        let account = databaseManager.account
-        guard keychain.savePassword(account.password, for: account.username) else {
-            return .credentialStorageUnavailable
+    /// Save credentials before opening or rebinding the database. Serialize both with sign-out.
+    private func prepareAndPublishAccount(
+        _ account: Account,
+        generation: Int,
+        userAgent: String,
+        requestID: UUID? = nil,
+        previousManager: FilesDatabaseManager? = nil,
+        prepareDatabase: () throws -> FilesDatabaseManager
+    ) throws -> FilesDatabaseManager? {
+        try setupLock.withLock {
+            guard generation == setupGeneration else { return nil }
+            if let requestID {
+                guard pendingAccount?.id == requestID,
+                      accountDatabase?.manager === previousManager
+                else { return nil }
+            }
+
+            let manager = try keychain.withSavedPassword(for: account.username, saving: {
+                saveAccountPassword(keychain, account)
+            }, perform: prepareDatabase)
+            config.recordAccountAfterDatabaseSetup(account)
+            ncKit.appendSession(account: account, userAgent: userAgent)
+            cleanupAbandonedChunkUploads(usingRemoteInterface: ncKit, dbManager: manager, logger: logger)
+            accountDatabase = (manager: manager, signedOut: false)
+            createUploadJournalCleanup.setDatabase(manager)
+
+            if let previousManager {
+                if manager === previousManager {
+                    _ = manager.syncOperations.resumeAcceptingWork()
+                } else {
+                    previousManager.invalidateForDAVAccountChange()
+                }
+            }
+            return manager
         }
-        config.recordAccountAfterDatabaseSetup(account)
-        ncKit.appendSession(account: account, userAgent: userAgent)
-        cleanupAbandonedChunkUploads(usingRemoteInterface: ncKit, dbManager: databaseManager, logger: logger)
-        accountDatabase = (manager: databaseManager, signedOut: false)
-        createUploadJournalCleanup.setDatabase(databaseManager)
-        return nil
     }
 
     func publishDatabaseManager(_ databaseManager: FilesDatabaseManager, generation: Int) -> Bool {
@@ -1181,38 +1211,6 @@ import OSLog
         }
     }
 
-    private func replaceDAVAccount(
-        _ account: Account,
-        previousManager: FilesDatabaseManager,
-        requestID: UUID,
-        userAgent: String
-    ) throws -> FilesDatabaseManager? {
-        try setupLock.withLock {
-            guard pendingAccount?.id == requestID,
-                  accountDatabase?.manager === previousManager
-            else { return nil }
-
-            let previousAccount = previousManager.account
-            let manager = try previousManager.replacingDAVAccount(with: account)
-            if let publicationError = publishAccountWhileLocked(manager, userAgent: userAgent) {
-                if manager === previousManager {
-                    _ = previousManager.refreshCredentialsIfSameDAVAccount(previousAccount)
-                } else {
-                    previousManager.invalidateForDAVAccountChange()
-                    accountDatabase = nil
-                    createUploadJournalCleanup.setDatabase(nil)
-                }
-                throw NSError(publicationError)
-            }
-            if manager === previousManager {
-                _ = manager.syncOperations.resumeAcceptingWork()
-            } else {
-                previousManager.invalidateForDAVAccountChange()
-            }
-            return manager
-        }
-    }
-
     ///
     /// Runs the actual account setup work for one ``Account``.
     ///
@@ -1256,7 +1254,6 @@ import OSLog
                 logger.info("Successfully authenticated.")
         }
 
-        let databaseManager: FilesDatabaseManager
         if let previousDatabaseManager {
             let operations = previousDatabaseManager.syncOperations
             let deadline = ContinuousClock.now + accountSwitchDrainTimeout
@@ -1271,52 +1268,46 @@ import OSLog
             timer.cancel()
             await timer.value
             guard drained else { return NSError(.missingAccountInformation) }
+        }
 
-            do {
-                guard let replacement = try replaceDAVAccount(
-                    account,
-                    previousManager: previousDatabaseManager,
-                    requestID: requestID,
-                    userAgent: userAgent
-                ) else {
-                    return NSError(.missingAccountInformation)
+        guard !Task.isCancelled else { return NSError(.missingAccountInformation) }
+        let databaseManager: FilesDatabaseManager
+        do {
+            guard let prepared = try prepareAndPublishAccount(
+                account,
+                generation: generation,
+                userAgent: userAgent,
+                requestID: requestID,
+                previousManager: previousDatabaseManager,
+                prepareDatabase: {
+                    if let previousDatabaseManager {
+                        return try previousDatabaseManager.replacingDAVAccount(with: account)
+                    }
+                    return try FilesDatabaseManager(
+                        account: account,
+                        databaseDirectory: databaseDirectory,
+                        fileProviderDomainIdentifier: domain.identifier,
+                        log: log,
+                        pendingMaterializations: pendingMaterializations
+                    )
                 }
-                databaseManager = replacement
-            } catch {
-                if (error as NSError) == NSError(.credentialStorageUnavailable) {
-                    return NSError(.credentialStorageUnavailable)
-                }
-                logger.fault("Could not update the metadata database for the incoming account.", [.error: error])
-                return NSError(.databaseUnavailable)
+            ) else {
+                return NSError(.missingAccountInformation)
             }
-        } else {
-            // Cold setup can import Realm or recover a corrupt database.
-            guard !Task.isCancelled else { return NSError(.missingAccountInformation) }
-            do {
-                databaseManager = try FilesDatabaseManager(
-                    account: account,
-                    databaseDirectory: databaseDirectory,
-                    fileProviderDomainIdentifier: domain.identifier,
-                    log: log,
-                    pendingMaterializations: pendingMaterializations
-                )
-            } catch {
-                logger.fault("Could not open the metadata database for the incoming account.", [.error: error])
-                return NSError(.databaseUnavailable)
+            databaseManager = prepared
+        } catch {
+            if (error as NSError) == NSError(.credentialStorageUnavailable) {
+                return NSError(.credentialStorageUnavailable)
             }
+            logger.fault("Could not prepare the metadata database for the incoming account.", [.error: error])
+            return NSError(.databaseUnavailable)
         }
 
         return await MainActor.run {
-            if previousDatabaseManager == nil {
-                if let error = publishAccount(databaseManager, generation: generation, userAgent: userAgent, requestID: requestID) {
-                    return NSError(error)
-                }
-            } else {
-                let published = setupLock.withLock {
-                    generation == setupGeneration && publishedDatabaseManager === databaseManager
-                }
-                guard published else { return NSError(.missingAccountInformation) }
+            let published = setupLock.withLock {
+                generation == setupGeneration && publishedDatabaseManager === databaseManager
             }
+            guard published else { return NSError(.missingAccountInformation) }
             refreshDeferredMaterializedItems()
 
             ncKit.setup(groupIdentifier: Bundle.main.bundleIdentifier)
