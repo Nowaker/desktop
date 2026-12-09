@@ -55,6 +55,22 @@ struct RemoteInterfaceExtensionTests {
     )
     let otherAccount = Account(user: "a2", id: "2", serverUrl: "example.com", password: "word")
 
+    @Test(arguments: ["", "/web%20root"])
+    func davRequestPreservesHostWithEscapedUserInfo(webroot: String) throws {
+        let account = Account(
+            user: "login",
+            id: "backend-id",
+            serverUrl: "https://user%2Fname@example.invalid:8443" + webroot,
+            password: "test"
+        )
+
+        let encodedURL = try #require(account.davFilesUrl.urlEncoded)
+        let requestURL = try #require(URL(string: encodedURL))
+        #expect(requestURL.host == "example.invalid")
+        #expect(requestURL.port == 8443)
+        #expect(requestURL.path(percentEncoded: true) == webroot + "/remote.php/dav/files/backend-id")
+    }
+
     @Test(arguments: [
         (207, "/.instance/previous/../cloud/remote.php/dav/files/test%20user/", true),
         (207, "/.instance/cloud/remote.php/dav/files/test%20user", true),

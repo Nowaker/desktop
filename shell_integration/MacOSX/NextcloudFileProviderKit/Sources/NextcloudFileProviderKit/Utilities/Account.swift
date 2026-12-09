@@ -267,11 +267,19 @@ public struct Account: CustomStringConvertible, Equatable, Sendable {
         ) + davPath.path
     }
 
-    /// NextcloudKit applies URL encoding when sending a request. Decode only the
-    /// configured base, since item paths returned by the DAV parser are already decoded.
+    /// Decode the installation path before NextcloudKit encodes the request.
+    /// Keep escapes in the authority so they cannot change the request's destination.
     private static func percentDecodedAccountBaseURL(_ base: String) -> String {
-        guard base.contains("%"), base.contains("://") else { return base }
-        return base.removingPercentEncoding ?? base
+        guard base.contains("%"),
+              let authorityStart = base.range(of: "://")?.upperBound,
+              let separator = base[authorityStart...].rangeOfCharacter(from: CharacterSet(charactersIn: "/?#")),
+              base[separator] == "/"
+        else { return base }
+
+        let pathStart = separator.lowerBound
+        let pathEnd = base[pathStart...].rangeOfCharacter(from: CharacterSet(charactersIn: "?#"))?.lowerBound ?? base.endIndex
+        guard let path = base[pathStart ..< pathEnd].removingPercentEncoding else { return base }
+        return base[..<pathStart] + path + base[pathEnd...]
     }
 
     /// Compare DAV roots byte-for-byte, including the path segment boundary.
